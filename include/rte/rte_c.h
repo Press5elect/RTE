@@ -87,6 +87,11 @@ void rte_stats(RteContext *c, RteStats *out, bool reset);
 /* NC_HLE_TEXUP's and NC_HLE_TEXUP_MIB's readings (rte/config.h) */
 unsigned rte_parse_factor(const char *s);
 uint64_t rte_parse_budget_mib(const char *s, uint64_t fallback);
+/* An emulator switch's filter name ("algo": edge-lanczos2, lanczos3, easu, easu-rcas): its
+ * RTE_ALGO_*, or -1 for any other text; and a sharpness in AMD's stops (0..8), fallback for any
+ * other text. The same reading as rte_create's settings. */
+int rte_parse_algo(const char *s);
+float rte_parse_sharpness_stops(const char *s, float fallback);
 
 /* The filters' CPU references (rte/reference.h) */
 void rte_edge_lanczos2(const uint8_t *src, uint32_t w, uint32_t h, unsigned f, unsigned wrap, uint8_t *dst);

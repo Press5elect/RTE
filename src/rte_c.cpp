@@ -185,6 +185,18 @@ uint64_t rte_parse_budget_mib(const char *s, uint64_t fallback)
     return rte::parse_budget_mib(s, fallback);
 }
 
+int rte_parse_algo(const char *s)
+{
+    rte::Config c;
+    return s && rte::config_set(c, "algo", s) ? static_cast<int>(c.algo) : -1;
+}
+
+float rte_parse_sharpness_stops(const char *s, float fallback)
+{
+    rte::Config c;
+    return s && rte::config_set(c, "sharpness_stops", s) ? c.sharpnessStops : fallback;
+}
+
 void rte_edge_lanczos2(const uint8_t *src, uint32_t w, uint32_t h, unsigned f, unsigned wrap, uint8_t *dst)
 {
     rte::edge_lanczos2(src, w, h, f, wrap, dst);

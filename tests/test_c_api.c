@@ -56,6 +56,13 @@ int main(void)
     RT_EQ(rte_entries(c), 1024);
     RT_EQ(rte_parse_factor("2"), 2);
     RT_EQ(rte_parse_budget_mib("100", 7), 100ull << 20);
+    RT_EQ(rte_parse_algo("edge-lanczos2"), RTE_ALGO_EDGE_LANCZOS2);
+    RT_EQ(rte_parse_algo("easu-rcas"), RTE_ALGO_EASU_RCAS);
+    RT_EQ(rte_parse_algo("fsr"), -1);
+    RT_EQ(rte_parse_algo(NULL), -1);
+    RT_EQ(rte_parse_sharpness_stops("0.5", 1.0f) == 0.5f, 1);
+    RT_EQ(rte_parse_sharpness_stops("9", 1.0f) == 1.0f, 1);
+    RT_EQ(rte_parse_sharpness_stops("x", 2.0f) == 2.0f, 1);
 
     RteTextureDesc d;
     rte_desc_init(&d);
