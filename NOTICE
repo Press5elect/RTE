@@ -18,8 +18,10 @@ preserved. There are two:
   "RTE by Press5elect"      for every file of this repository whose header names Press5elect;
   "OGBox by Press5elect"    as well, for the parts made from OGBox's changes to hakuX
                             (github.com/Press5elect/OGBox, ps5/patches/hakux: tex/texup.h, the
-                            texture upscaling's filter, sizes and image cache), which these files
-                            name in their header.
+                            texture upscaling's filter, sizes and image cache; tex/texbc.h, the
+                            block encoder) and from OGBox's FSR1 shaders' changes
+                            (shaders/glsl/ogbox: fsr1.frag, rcas.frag), which these files name in
+                            their header.
 
 Anyone who conveys these parts, or a work based on them or containing them, in source or object
 form, whole or in part, must keep the author attribution that applies to them
@@ -41,5 +43,13 @@ licence lets everyone do that, and section 7 does not allow those freedoms to be
 
 OTHER AUTHORS' PARTS
 
-None yet. Third-party code, shaders or model weights added later are listed here with their
-licences, and keep their own notices.
+AMD FidelityFX Super Resolution 1.0 (EASU and RCAS)
+  Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+  MIT licence: licenses/FidelityFX-FSR-LICENSE.txt.
+  In: shaders/easu.comp, shaders/rcas.comp, src/reference_fsr.cpp, and their SPIR-V in
+  src/spirv/rte_spirv.inc. AMD's ffx_fsr1.h FsrEasuF and FsrRcasF (the 32-bit paths), as ported
+  to GLSL by OGBox and changed by RTE for textures (each file's header says how). AMD's copyright
+  notice and permission notice go with every copy of these parts, in source and in binaries.
+
+Third-party code, shaders or model weights added later are listed here with their licences, and
+keep their own notices.

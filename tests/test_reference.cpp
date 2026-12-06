@@ -9,7 +9,9 @@
  * The filters' references: OGBox's properties of the edge-directed filter (solid colours stay
  * solid, cut-outs without a halo or a leak of the hidden colour, a checkerboard of its own
  * polarity, a hard edge's ramp no wider than bilinear's), and for Lanczos-3 what holds for it
- * (solid colours, no leak, alpha in range, the kernel's values).
+ * (solid colours, no leak, alpha in range, the kernel's values); the same of alpha-aware EASU
+ * and EASU + RCAS; half floats; the block encoder's round trips (solid blocks exact, BC1's
+ * transparency, BC2's and BC3's alpha within their steps, colours within the 5:6:5 box).
  */
 #include "rte/reference.h"
 #include "rte_test.h"
@@ -167,8 +169,103 @@ static void lanczos3_ramp()
     RT_EQ(down, 0);
 }
 
+static void easu_rcas_sharp(const uint8_t *s, uint32_t w, uint32_t h, unsigned f, unsigned wrap, uint8_t *d)
+{
+    rte::easu_rcas(s, w, h, f, wrap, 1.0f, d);
+}
+
+static void easu_rcas_soft(const uint8_t *s, uint32_t w, uint32_t h, unsigned f, unsigned wrap, uint8_t *d)
+{
+    rte::easu_rcas(s, w, h, f, wrap, std::exp2(-1.0f), d);
+}
+
+static void halves()
+{
+    unsigned bad = 0;
+    for (uint32_t i = 0; i < 0x7C00u; i++) {     /* every finite positive half, there and back */
+        bad += rte::half_from_float(rte::half_to_float((uint16_t)i)) != i;
+    }
+    RT_EQ(bad, 0);
+    RT_EQ(rte::half_from_float(1.0f), 0x3C00);
+    RT_EQ(rte::half_from_float(65520.0f), 0x7C00);              /* rounds up to infinity */
+    RT_EQ(rte::half_from_float(1.0f + 1.0f / 2048.0f), 0x3C00); /* a tie, to even */
+    RT_EQ(rte::half_from_float(1.0f + 3.0f / 2048.0f), 0x3C02);
+    RT_EQ(rte::half_from_float(5.96046448e-8f), 1);             /* the least subnormal */
+    RT_EQ(rte::half_from_float(2.98023224e-8f), 0);             /* half of it: a tie, to even (0) */
+    RT_EQ(rte::half_from_float(-2.0f), 0xC000);
+}
+
+static void bc_round_trips()
+{
+    for (unsigned kind = 1; kind <= 3; kind++) {
+        /* a solid colour whose components are 5:6:5 exactly comes back as it was */
+        Img s = img(8, 8), d = img(8, 8);
+        for (uint32_t i = 0; i < 64; i++) {
+            put(s, 8, i % 8, i / 8, 255, 130, 66, 255);
+        }
+        std::vector<uint32_t> wd(rte::bc_words(kind, 8, 8));
+        RT_EQ(wd.size(), kind == 1 ? 8u : 16u);
+        rte::bc_encode(kind, s.data(), 8, 8, wd.data());
+        rte::bc_decode(kind, wd.data(), 8, 8, d.data());
+        RT_CHECK(s == d);
+        /* a random image: every decoded colour inside its block's box (give or take the 5:6:5
+         * rounding), every alpha within BC2's step or BC3's eighth of the block's range */
+        const uint32_t w = 21, h = 13;
+        Img r = img(w, h), back = img(w, h);
+        for (auto &b : r) {
+            b = (uint8_t)rt_rand();
+        }
+        std::vector<uint32_t> rw(rte::bc_words(kind, w, h));
+        rte::bc_encode(kind, r.data(), w, h, rw.data());
+        rte::bc_decode(kind, rw.data(), w, h, back.data());
+        unsigned outside = 0, alpha = 0;
+        for (uint32_t y = 0; y < h; y++) {
+            for (uint32_t x = 0; x < w; x++) {
+                const uint8_t *q = &back[4 * ((size_t)y * w + x)], *o = &r[4 * ((size_t)y * w + x)];
+                int mn[4] = { 255, 255, 255, 255 }, mx[4] = { 0, 0, 0, 0 };
+                for (uint32_t j = y / 4 * 4; j < y / 4 * 4 + 4 && j < h; j++) {
+                    for (uint32_t i = x / 4 * 4; i < x / 4 * 4 + 4 && i < w; i++) {
+                        const uint8_t *t = &r[4 * ((size_t)j * w + i)];
+                        for (int k = 0; k < 4; k++) {
+                            mn[k] = t[k] < mn[k] ? t[k] : mn[k];
+                            mx[k] = t[k] > mx[k] ? t[k] : mx[k];
+                        }
+                    }
+                }
+                if (kind == 1 && o[3] < 128) {
+                    alpha += q[3] != 0;
+                    continue;
+                }
+                for (int k = 0; k < 3; k++) {
+                    outside += q[k] + 8 < mn[k] || q[k] > mx[k] + 8;
+                }
+                if (kind == 1) {
+                    alpha += q[3] != 255;
+                } else if (kind == 2) {
+                    alpha += std::abs(q[3] - o[3]) > 8;
+                } else {
+                    alpha += std::abs(q[3] - o[3]) > (mx[3] - mn[3]) / 14 + 1;
+                }
+            }
+        }
+        RT_EQ(outside, 0);
+        RT_EQ(alpha, 0);
+    }
+}
+
 int main()
 {
+    solid(rte::easu);
+    solid(easu_rcas_sharp);
+    solid(easu_rcas_soft);
+    for (unsigned f = 2; f <= 4; f += 2) {
+        cutout(rte::easu, false, f, true);
+        cutout(rte::easu, true, f, true);
+        cutout(easu_rcas_sharp, false, f, true);
+        cutout(easu_rcas_sharp, true, f, true);
+    }
+    halves();
+    bc_round_trips();
     solid(rte::edge_lanczos2);
     solid(rte::lanczos3_scale);
     for (unsigned f = 2; f <= 4; f += 2) {

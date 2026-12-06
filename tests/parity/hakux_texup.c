@@ -5,8 +5,10 @@
  * Additional terms (GPL-3.0 section 7(b)): keep the attribution "RTE by Press5elect"; see NOTICE.
  *
  * OGBox's own texture upscaling header (hakuX with OGBox's ps5.patch: hw/xbox/hle/tex/texup.h),
- * compiled as C and called from the parity test: the reference RTE must equal.
+ * and its block encoder (tex/texbc.h), compiled as C and called from the parity test: the
+ * references RTE must equal.
  */
+#include "hw/xbox/hle/tex/texbc.h"
 #include "hw/xbox/hle/tex/texup.h"
 
 void hk_ref(const uint8_t *src, uint32_t w, uint32_t h, unsigned f, unsigned wrap, uint8_t *dst)
@@ -75,4 +77,14 @@ uint32_t hk_cache_gen(unsigned i)
 unsigned hk_cache_entries(void)
 {
     return HLE_TEXUP_ENTRIES;
+}
+
+void hk_bc_block(unsigned kind, const uint8_t px[16][4], uint32_t out[4])
+{
+    hle_texbc_block(kind, px, out);
+}
+
+void hk_bc_decode(unsigned kind, const uint32_t w[4], uint8_t px[16][4])
+{
+    hle_texbc_decode(kind, w, px);
 }

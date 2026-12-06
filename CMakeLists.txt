@@ -14,6 +14,7 @@ project(RTE VERSION 0.1.0 LANGUAGES C CXX)
 
 option(RTE_TESTS "Build the host tests" ${PROJECT_IS_TOP_LEVEL})
 option(RTE_WERROR "Warnings are errors" ${PROJECT_IS_TOP_LEVEL})
+option(RTE_GPU_TESTS "Build the GPU conformance test (needs Vulkan; lavapipe in CI)" OFF)
 set(RTE_HAKUX_DIR "" CACHE PATH "hakuX tree (OGBox's patch applied) for the parity test")
 
 set(CMAKE_CXX_STANDARD 17)
@@ -26,16 +27,34 @@ add_library(rte_core STATIC
     src/classifier.cpp
     src/config.cpp
     src/reference.cpp
+    src/reference_bc.cpp
+    src/reference_fsr.cpp
     src/rte_c.cpp
     src/scaler.cpp
-    src/scheduler.cpp)
+    src/scheduler.cpp
+    src/shaders.cpp)
 add_library(rte::core ALIAS rte_core)
-target_include_directories(rte_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(rte_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+# The embedded SPIR-V must be the shaders' as they are: tools/make-spirv.sh records each source's
+# SHA-256 in src/spirv/rte_spirv.inc; a shader changed since stops the configure (run the tool).
+set(RTE_SHADER_SOURCES rte_common.glsl edge_lanczos2.comp lanczos3.comp easu.comp rcas.comp bc_encode.comp)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/src/spirv/rte_spirv.inc RTE_SPIRV_HEAD LIMIT 2048)
+foreach(s ${RTE_SHADER_SOURCES})
+    set(f ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s})
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${f})
+    file(SHA256 ${f} h)
+    string(FIND "${RTE_SPIRV_HEAD}" "sha256 ${h} shaders/${s}" at)
+    if(at EQUAL -1)
+        message(FATAL_ERROR "src/spirv/rte_spirv.inc is older than shaders/${s}: run tools/make-spirv.sh")
+    endif()
+endforeach()
 target_compile_options(rte_core PRIVATE
     $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion>
     $<$<AND:$<BOOL:${RTE_WERROR}>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-Werror>)
 # The references round as written (rte/reference.h): no fused multiply-adds
-set_source_files_properties(src/reference.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+set_source_files_properties(src/reference.cpp src/reference_fsr.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 
 if(RTE_TESTS)
     enable_testing()
@@ -52,6 +71,24 @@ if(RTE_TESTS)
     set_target_properties(test_c_api PROPERTIES LINKER_LANGUAGE CXX)
     target_compile_options(test_c_api PRIVATE -Wall -Wextra $<$<BOOL:${RTE_WERROR}>:-Werror>)
     add_test(NAME c_api COMMAND test_c_api)
+
+    if(RTE_GPU_TESTS)
+        # The shaders on a Vulkan device against the CPU references (tests/gpu/test_gpu.cpp). The
+        # tolerances: the largest difference a byte the float filters may show, measured on lavapipe.
+        find_package(Vulkan REQUIRED)
+        set(RTE_GPU_TOL_EDGE 1 CACHE STRING "")
+        set(RTE_GPU_TOL_L3 1 CACHE STRING "")
+        set(RTE_GPU_TOL_EASU 1 CACHE STRING "")
+        set(RTE_GPU_TOL_RCAS 1 CACHE STRING "")
+        add_executable(test_gpu tests/gpu/test_gpu.cpp)
+        target_link_libraries(test_gpu PRIVATE rte_core Vulkan::Vulkan)
+        target_compile_definitions(test_gpu PRIVATE RTE_GPU_TOL_EDGE=${RTE_GPU_TOL_EDGE} RTE_GPU_TOL_L3=${RTE_GPU_TOL_L3}
+                                   RTE_GPU_TOL_EASU=${RTE_GPU_TOL_EASU} RTE_GPU_TOL_RCAS=${RTE_GPU_TOL_RCAS})
+        # Vulkan structures are written { sType } with the rest zero: the warning is the idiom's
+        target_compile_options(test_gpu PRIVATE -Wall -Wextra -Wno-missing-field-initializers $<$<BOOL:${RTE_WERROR}>:-Werror>)
+        add_test(NAME gpu COMMAND test_gpu)
+        set_tests_properties(gpu PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     if(RTE_HAKUX_DIR)
         if(NOT EXISTS ${RTE_HAKUX_DIR}/hw/xbox/hle/tex/texup.h)

@@ -11,7 +11,10 @@
  *  - the plan: rte::plan_size equals hle_texup_plan, and rte::size_ok hle_texup_size_ok, for
  *    every size from 1 to 2100 on a side (sampled) and every level count;
  *  - the cache: the same random sequence of rooms, puts and samplings on rte::TextureCache and
- *    HleTexupCache gives the same indices, evictions, bytes and generations at every step.
+ *    HleTexupCache gives the same indices, evictions, bytes and generations at every step;
+ *  - the block encoder: rte::bc_encode gives hle_texbc_block's words, and rte::bc_decode
+ *    hle_texbc_decode's texels, for every kind, on random images (including sizes that are not
+ *    a multiple of 4, whose edge blocks repeat the last row or column).
  */
 #include "rte/cache.h"
 #include "rte/classifier.h"
@@ -34,6 +37,8 @@ void hk_cache_touch(unsigned i, uint64_t now);
 uint64_t hk_cache_bytes(void);
 uint32_t hk_cache_gen(unsigned i);
 unsigned hk_cache_entries(void);
+void hk_bc_block(unsigned kind, const uint8_t px[16][4], uint32_t out[4]);
+void hk_bc_decode(unsigned kind, const uint32_t w[4], uint8_t px[16][4]);
 }
 
 /* A random image of one of four kinds */
@@ -183,9 +188,57 @@ static void test_cache()
     RT_EQ(wrong, 0);
 }
 
+static void test_bc()
+{
+    static const uint32_t sizes[][2] = { { 4, 4 }, { 16, 16 }, { 17, 23 }, { 64, 8 }, { 2, 1 }, { 33, 30 } };
+    unsigned blocks = 0;
+    uint64_t differ = 0;
+    for (const auto &sz : sizes) {
+        for (unsigned kind = 0; kind < 4; kind++) {
+            for (unsigned bc = 1; bc <= 3; bc++) {
+                const uint32_t w = sz[0], h = sz[1], bw = (w + 3) / 4, bh = (h + 3) / 4, n = bc == 1 ? 2 : 4;
+                const std::vector<uint8_t> s = random_image(w, h, kind);
+                std::vector<uint32_t> words(rte::bc_words(bc, w, h));
+                rte::bc_encode(bc, s.data(), w, h, words.data());
+                std::vector<uint8_t> dec((size_t)w * h * 4);
+                rte::bc_decode(bc, words.data(), w, h, dec.data());
+                for (uint32_t by = 0; by < bh; by++) {
+                    for (uint32_t bx = 0; bx < bw; bx++) {
+                        uint8_t px[16][4];
+                        for (unsigned i = 0; i < 16; i++) {
+                            uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                            x = x < w ? x : w - 1;
+                            y = y < h ? y : h - 1;
+                            std::memcpy(px[i], &s[4 * ((size_t)y * w + x)], 4);
+                        }
+                        uint32_t o[4] = { 0, 0, 0, 0 };
+                        hk_bc_block(bc, px, o);
+                        const uint32_t *mine = &words[((size_t)by * bw + bx) * n];
+                        for (unsigned k = 0; k < n; k++) {
+                            differ += o[k] != mine[k];
+                        }
+                        uint8_t back[16][4];
+                        hk_bc_decode(bc, o, back);
+                        for (unsigned i = 0; i < 16; i++) {
+                            const uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                            if (x < w && y < h) {
+                                differ += std::memcmp(back[i], &dec[4 * ((size_t)y * w + x)], 4) != 0;
+                            }
+                        }
+                        blocks++;
+                    }
+                }
+            }
+        }
+    }
+    printf("parity: bc: %u blocks, %llu words or texels differ\n", blocks, (unsigned long long)differ);
+    RT_EQ(differ, 0);
+}
+
 int main()
 {
     test_filter();
+    test_bc();
     test_plan();
     test_cache();
     RT_DONE();
