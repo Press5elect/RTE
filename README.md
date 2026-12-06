@@ -11,8 +11,11 @@ The design, and the audit of both emulators it rests on, is in
 
 ## Status
 
-Commits 1 to 3 of the roadmap in that document: the core, the shaders as precompiled compute
-SPIR-V, and the Vulkan backend that records them on borrowed handles. No emulator uses it yet.
+Commits 1 to 4 of the roadmap in that document: the core, the shaders as precompiled compute
+SPIR-V, the Vulkan backend that records them on borrowed handles, and OGBox's adapter. OGBox's
+texture upscaling hands RTE the making of its images when `NC_HLE_RTE=1` (off unless set), and
+draws them itself as before otherwise. The adapter is in hakux-native's `vk/draw.c`, and RTE is
+compiled into the title from OGBox's `ps5/tools/fetch-rte.sh`.
 
 | Part | Header | What it is |
 | --- | --- | --- |
@@ -110,9 +113,8 @@ with no validation message. The test was also run with each barrier between two 
 taken out, and the layer reported the hazard each time. The GPU times it prints are lavapipe's
 (software) and say nothing about a console.
 
-Coming next (in order): the OGBox adapter (behind a default-off setting, with OGBox's own upscaler
-kept as the fallback and as the comparison); FSRCNN. Nothing in this repository has run on a
-console yet.
+Coming next: FSRCNN; then Crux2's adapter. Nothing in this repository has run on a console yet.
+The first console run of OGBox with `NC_HLE_RTE=1` is the A/B against OGBox's own pass.
 
 ## Building and testing
 
