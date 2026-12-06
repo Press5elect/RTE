@@ -40,6 +40,8 @@ enum class TexClass : std::uint8_t {
 enum class Algo : std::uint8_t {
     EdgeLanczos2 = 0, /* OGBox's edge-directed Lanczos-2 (tex/texup.h), the default */
     Lanczos3 = 1,     /* plain separable Lanczos-3, premultiplied alpha */
+    Easu = 2,         /* AMD FSR1 EASU for textures (alpha-aware) */
+    EasuRcas = 3,     /* EASU, then AMD FSR1 RCAS on premultiplied RGBA (Config::sharpnessStops) */
 };
 
 /* A texture as the adapter describes it */

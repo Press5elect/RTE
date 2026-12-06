@@ -67,7 +67,7 @@ bool config_valid(const Config &c)
     return (c.factor == 0 || c.factor == 2 || c.factor == 4) && c.budget >= (64ull << 20) &&
            c.budget <= (4096ull << 20) && c.minSide >= 1 && c.maxSide >= 2 * c.minSide &&
            c.maxSide <= 16384 && c.recentFrames >= 1 && c.entries >= 1 && c.entries <= 65536 &&
-           c.frameJobs >= 1 && c.framePx >= 1;
+           c.frameJobs >= 1 && c.framePx >= 1 && c.sharpnessStops >= 0.0f && c.sharpnessStops <= 8.0f;
 }
 
 bool config_set(Config &c, const char *name, const char *value)
@@ -103,9 +103,20 @@ bool config_set(Config &c, const char *name, const char *value)
             n.algo = Algo::EdgeLanczos2;
         } else if (!std::strcmp(value, "lanczos3")) {
             n.algo = Algo::Lanczos3;
+        } else if (!std::strcmp(value, "easu")) {
+            n.algo = Algo::Easu;
+        } else if (!std::strcmp(value, "easu-rcas")) {
+            n.algo = Algo::EasuRcas;
         } else {
             return false;
         }
+    } else if (!std::strcmp(name, "sharpness_stops")) {
+        char *end = nullptr;
+        const float v = std::strtof(value, &end);
+        if (end == value || *end || !(v >= 0.0f && v <= 8.0f)) {
+            return false;
+        }
+        n.sharpnessStops = v;
     } else {
         struct Field {
             const char *name;

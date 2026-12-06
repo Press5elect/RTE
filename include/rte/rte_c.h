@@ -22,7 +22,7 @@ typedef struct RteContext RteContext;
 
 enum { RTE_FMT_RGBA8 = 0, RTE_FMT_BC1 = 1, RTE_FMT_BC2 = 2, RTE_FMT_BC3 = 3 };
 enum { RTE_CLS_UNKNOWN = 0, RTE_CLS_COLOUR, RTE_CLS_DATA, RTE_CLS_TEXT, RTE_CLS_PIXELART };
-enum { RTE_ALGO_EDGE_LANCZOS2 = 0, RTE_ALGO_LANCZOS3 = 1 };
+enum { RTE_ALGO_EDGE_LANCZOS2 = 0, RTE_ALGO_LANCZOS3 = 1, RTE_ALGO_EASU = 2, RTE_ALGO_EASU_RCAS = 3 };
 
 typedef struct RteTextureDesc {
     uint32_t w, h, depth, levels, faces;
@@ -70,6 +70,8 @@ void rte_destroy(RteContext *c);
 unsigned rte_factor(const RteContext *c);
 uint32_t rte_entries(const RteContext *c);
 uint64_t rte_frame(const RteContext *c);
+/* EasuRcas's sharpness, AMD's stops (rte_vk_create takes it) */
+float rte_sharpness_stops(const RteContext *c);
 
 void rte_defined(RteContext *c, uint32_t id, uint64_t key, const RteTextureDesc *d);
 void rte_describe(RteContext *c, uint32_t id, const RteTextureDesc *d);

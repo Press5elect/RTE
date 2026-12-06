@@ -1,0 +1,80 @@
+/*
+ * RTE - Runtime Texture Enhancement
+ * Copyright (C) 2026 Press5elect
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Additional terms (GPL-3.0 section 7(b)): keep the attribution "RTE by Press5elect"; see NOTICE.
+ *
+ * The Vulkan backend's C interface (rte/vk.h is the reference for what each call does), for
+ * adapters written in C (OGBox's renderer). The emulator keeps its device, queue and command
+ * buffers: RTE records into cb, never submits, never waits, and hands everything a recorded
+ * command may still use to retire.
+ */
+#ifndef RTE_RTE_VK_H
+#define RTE_RTE_VK_H
+
+#include "rte/rte_c.h"
+
+#include <stddef.h>
+#include <vulkan/vulkan.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct RteVk RteVk;
+
+/* Handles to destroy once the GPU has finished every submission recorded so far: each that is
+ * not VK_NULL_HANDLE, a view before its image, memory after its image or buffer */
+typedef struct RteVkRetired {
+    VkImageView view;
+    VkImage image;
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    VkDescriptorPool pool;
+} RteVkRetired;
+
+typedef struct RteVkHost {
+    PFN_vkGetInstanceProcAddr get_instance_proc_addr;
+    VkInstance instance;
+    VkPhysicalDevice physical_device;
+    VkDevice device;
+    uint32_t queue_family;
+    /* the device's functions (an emulator's wrappers); NULL: vkGetDeviceProcAddr */
+    PFN_vkVoidFunction (*device_proc)(void *user, const char *name);
+    VkPipelineCache pipeline_cache;
+    void (*retire)(void *user, const RteVkRetired *r);  /* required */
+    void (*log)(void *user, const char *line);          /* optional */
+    void *user;
+} RteVkHost;
+
+typedef struct RteVkSource {
+    VkImage image;
+    VkImageView view;       /* every level, as the game's draws sample it */
+    VkFormat format;
+    uint32_t w, h, levels;
+    VkImageLayout layout;   /* kept */
+} RteVkSource;
+
+/* NULL when the device cannot (why: the reason, if why_len) */
+RteVk *rte_vk_create(const RteVkHost *h, uint32_t entries, float sharpness_stops, char *why, size_t why_len);
+/* With the device idle */
+void rte_vk_destroy(RteVk *v);
+/* The capabilities, one line each through RteVkHost::log (for the boot log) */
+void rte_vk_log_caps(const RteVk *v);
+
+/* Record job's image into cb (outside any render pass): false, nothing recorded, when it cannot */
+bool rte_vk_make(RteVk *v, VkCommandBuffer cb, const RteJob *job, const RteVkSource *src);
+/* The entry's image goes (retired) */
+void rte_vk_evict(RteVk *v, uint32_t entry);
+/* The entry's image, view and shift; false: none */
+bool rte_vk_entry(const RteVk *v, uint32_t entry, VkImage *image, VkImageView *view, uint32_t *shift);
+/* After rte_frame_end, every frame (the frame's timestamps) */
+void rte_vk_finish_frame(RteVk *v, VkCommandBuffer cb);
+/* The latest measured frame's GPU time for RTE's images, ms; < 0 none yet */
+double rte_vk_gpu_ms(const RteVk *v);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

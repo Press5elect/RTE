@@ -22,6 +22,7 @@
  *   easu_premul    the same, premultiplied              src -> tmp, rgba16f (for rcas)
  *   rcas           FSR1 RCAS on premultiplied RGBA      tmp (+ src) -> dst, rgba8; con = exp2(-stops)
  *   bc_encode      OGBox's BC1/BC2/BC3 encoder          image (srcW x srcH) -> words; mode = 1..3
+ *   copy_level     the source's level mode, as it is    src level -> dst (dstW x dstH), rgba8
  */
 #ifndef RTE_SHADERS_H
 #define RTE_SHADERS_H
@@ -38,6 +39,7 @@ enum class ShaderId : unsigned {
     EasuPremul,
     Rcas,
     BcEncode,
+    CopyLevel,
     Count
 };
 

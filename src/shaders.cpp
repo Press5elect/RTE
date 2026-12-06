@@ -24,6 +24,7 @@ const ShaderInfo k_shaders[] = {
     { "easu_premul", RTE_SPV(easu_premul), kBindSource | kBindResult, StorageFormat::Rgba16f },
     { "rcas", RTE_SPV(rcas), kBindSource | kBindResult | kBindOriginal, StorageFormat::Rgba8 },
     { "bc_encode", RTE_SPV(bc_encode), kBindSource | kBindWords, StorageFormat::None },
+    { "copy_level", RTE_SPV(copy_level), kBindSource | kBindResult, StorageFormat::Rgba8 },
 };
 static_assert(sizeof(k_shaders) / sizeof(k_shaders[0]) == (unsigned)ShaderId::Count, "a ShaderInfo a shader");
 

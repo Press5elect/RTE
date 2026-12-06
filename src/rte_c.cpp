@@ -111,6 +111,11 @@ unsigned rte_factor(const RteContext *c)
     return c->s.config().factor;
 }
 
+float rte_sharpness_stops(const RteContext *c)
+{
+    return c->s.config().sharpnessStops;
+}
+
 uint32_t rte_entries(const RteContext *c)
 {
     return c->s.config().entries;

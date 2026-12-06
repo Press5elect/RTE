@@ -11,8 +11,8 @@ The design, and the audit of both emulators it rests on, is in
 
 ## Status
 
-Commits 1 and 2 of the roadmap in that document: the core, and the shaders as precompiled compute
-SPIR-V. There is no Vulkan backend yet: nothing records or runs these shaders in an emulator.
+Commits 1 to 3 of the roadmap in that document: the core, the shaders as precompiled compute
+SPIR-V, and the Vulkan backend that records them on borrowed handles. No emulator uses it yet.
 
 | Part | Header | What it is |
 | --- | --- | --- |
@@ -25,7 +25,8 @@ SPIR-V. There is no Vulkan backend yet: nothing records or runs these shaders in
 | RTEStats | `rte/stats.h` | The counters for the emulator's log line |
 | References | `rte/reference.h` | Each shader's CPU reference: OGBox's edge-directed Lanczos-2, Lanczos-3, EASU, EASU + RCAS, OGBox's BC1/BC2/BC3 encoder |
 | Shaders | `rte/shaders.h` | The compute shaders as SPIR-V words, their bindings and push constants |
-| C interface | `rte/rte_c.h` | All of the above for adapters written in C (OGBox's renderer) |
+| Vulkan backend | `rte/vk.h` | Makes the images in the emulator's command buffer, on its device (`rte_vk`, below) |
+| C interface | `rte/rte_c.h`, `rte/rte_vk.h` | All of the above for adapters written in C (OGBox's renderer) |
 
 With the defaults, the scheduler, cache, plan and edge-directed filter do what OGBox's texture
 upscaling does now. The parity test checks this against OGBox's own `tex/texup.h` and
@@ -46,6 +47,7 @@ buffer between its own passes.
 | `easu` | AMD FSR1 EASU for textures: premultiplied alpha, wrap or clamp as the texture does |
 | `easu_premul` + `rcas` | EASU, then AMD FSR1 RCAS on premultiplied RGBA |
 | `bc_encode` | OGBox's BC1/BC2/BC3 encoder, so an upscaled DXT texture stays DXT |
+| `copy_level` | Copies one of the game's own levels through the emulator's view (its swizzle kept) |
 
 Where RTE departs from AMD's FSR1 for textures, and why (each shader's header has the detail):
 
@@ -62,8 +64,55 @@ The GPU test (`-DRTE_GPU_TESTS=ON`) runs every shader on a Vulkan device and com
 with the CPU references. On lavapipe (Mesa main), the float filters' largest difference is 1 in
 255, in at most 0.01% of the bytes; the block encoder gives the same words bit for bit.
 
-Coming next (in order): the Vulkan backend on borrowed handles; the OGBox adapter (behind a
-default-off setting, with OGBox's own upscaler kept as the fallback and as the comparison); FSRCNN. Nothing in this repository has run on a console yet.
+### The Vulkan backend
+
+`rte_vk` is a separate static library, built when Vulkan headers are found
+(`RTE_VULKAN_INCLUDE_DIR`, or the system's). It is built with `VK_NO_PROTOTYPES` and links no
+loader: the emulator hands it `vkGetInstanceProcAddr`, its instance, physical and logical device,
+the queue family it records for, its pipeline cache, a function that looks up device functions and
+a `retire` callback. RTE never looks up a function that submits, waits, makes a fence, a queue, a
+command pool or a command buffer, or presents; the test checks every name it asks for.
+
+- `Backend::create` checks what the device can do and makes the pipelines, one descriptor pool at
+  a time (128 sets; a full pool is retired and another made) and a timestamp pool.
+  `logCaps()` writes the capabilities to the emulator's log: the device and driver, the queue
+  family, timestamp bits, subgroup size, storage and blit support for each format RTE uses,
+  `shaderFloat16`, `shaderInt8`, `VK_EXT_memory_budget`, `VK_KHR_push_descriptor`.
+- `make()` records one image into the emulator's command buffer, the way OGBox's texture
+  upscaling makes it: level 0 by the chosen filter; the levels the factor adds by halving level 0;
+  the game's levels copied. A DXT texture is encoded back to BC1/BC2/BC3 by `bc_encode`, and its
+  game levels are copied block for block. Everything is made before anything is recorded: if a
+  creation fails, nothing is recorded and the texture keeps sampling the game's own.
+- Temporary images, buffers and descriptor pools go to the emulator's `retire` callback, which
+  frees them once its fence for that frame has passed. RTE never waits for the GPU.
+- Barriers are Vulkan 1.1 `vkCmdPipelineBarrier` (Crux2's device is 1.1). A finished image is in
+  `SHADER_READ_ONLY_OPTIMAL`, visible to vertex, fragment and compute shaders.
+- `gpuMs()` is the GPU time of RTE's work in one frame, read 8 frames later from its timestamps
+  and without waiting (a frame the GPU has not finished by then is skipped).
+- `BackendExecutor` connects `TextureScheduler` to the backend, so the scheduler's per-frame limits
+  and the cache's byte budget decide what is made and what is dropped.
+- Each image has its own memory allocation, as OGBox's `make_image` does now. A sub-allocator is
+  left until a console shows that allocations cost something.
+
+The backend test is a small emulator: its own instance, device and queue, two frames in flight
+with fences, a retire list per frame. It runs every filter at 2x and 4x over RGBA8 and BC1/BC3
+textures with levels, then checks:
+
+- the filter output against the CPU references;
+- the halved levels against a 2x2 average;
+- the game levels and the BC blocks bit for bit;
+- eviction under the byte budget;
+- that every object RTE made is destroyed in the end.
+
+It enables the Khronos validation layer when it can find it, with synchronization validation and
+its shader-access analysis on. On lavapipe (Mesa main) with the layer (main), every check passes
+with no validation message. The test was also run with each barrier between two of RTE's passes
+taken out, and the layer reported the hazard each time. The GPU times it prints are lavapipe's
+(software) and say nothing about a console.
+
+Coming next (in order): the OGBox adapter (behind a default-off setting, with OGBox's own upscaler
+kept as the fallback and as the comparison); FSRCNN. Nothing in this repository has run on a
+console yet.
 
 ## Building and testing
 
@@ -82,19 +131,23 @@ git -C /path/to/hakuX apply /path/to/OGBox/ps5/patches/hakux/ps5.patch
 cmake -S . -B build -G Ninja -DRTE_HAKUX_DIR=/path/to/hakuX
 ```
 
-The GPU test needs Vulkan headers, a loader and a device (lavapipe will do):
+The GPU tests (the shaders and the backend) need Vulkan headers, a loader and a device (lavapipe
+will do). The Khronos validation layer is used when `VK_LAYER_PATH` finds it:
 
 ```bash
 cmake -S . -B build -G Ninja -DRTE_GPU_TESTS=ON
-VK_DRIVER_FILES=/path/to/lvp_icd.x86_64.json ctest --test-dir build --output-on-failure
+VK_DRIVER_FILES=/path/to/lvp_icd.x86_64.json VK_LAYER_PATH=/path/to/explicit_layer.d ctest --test-dir build --output-on-failure
 ```
+
+Under AddressSanitizer the backend test keeps the driver library loaded (`dlclose` does nothing in
+that build). Otherwise LeakSanitizer reports lavapipe's own globals once the loader unloads it.
 
 After changing a shader, run `tools/make-spirv.sh` with the newest glslang (it uses spirv-val
 too, when it finds it). The configure step stops when a shader no longer matches the embedded
 SPIR-V.
 
-The library is C++17 with a C11 interface and has no dependencies; only the GPU test needs
-Vulkan. Building it creates no files outside `build/`.
+The library is C++17 with a C11 interface and has no dependencies; `rte_vk` needs the Vulkan
+headers only, and only the GPU tests need a loader. Building it creates no files outside `build/`.
 
 ## Licence
 

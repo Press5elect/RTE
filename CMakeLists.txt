@@ -14,7 +14,8 @@ project(RTE VERSION 0.1.0 LANGUAGES C CXX)
 
 option(RTE_TESTS "Build the host tests" ${PROJECT_IS_TOP_LEVEL})
 option(RTE_WERROR "Warnings are errors" ${PROJECT_IS_TOP_LEVEL})
-option(RTE_GPU_TESTS "Build the GPU conformance test (needs Vulkan; lavapipe in CI)" OFF)
+option(RTE_VK "Build rte_vk, the Vulkan backend (needs Vulkan's headers only: no loader is linked)" ON)
+option(RTE_GPU_TESTS "Build the GPU tests (needs a Vulkan loader and device; lavapipe in CI)" OFF)
 set(RTE_HAKUX_DIR "" CACHE PATH "hakuX tree (OGBox's patch applied) for the parity test")
 
 set(CMAKE_CXX_STANDARD 17)
@@ -39,7 +40,8 @@ target_include_directories(rte_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 
 # The embedded SPIR-V must be the shaders' as they are: tools/make-spirv.sh records each source's
 # SHA-256 in src/spirv/rte_spirv.inc; a shader changed since stops the configure (run the tool).
-set(RTE_SHADER_SOURCES rte_common.glsl edge_lanczos2.comp lanczos3.comp easu.comp rcas.comp bc_encode.comp)
+set(RTE_SHADER_SOURCES rte_common.glsl edge_lanczos2.comp lanczos3.comp easu.comp rcas.comp bc_encode.comp
+    copy_level.comp)
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/src/spirv/rte_spirv.inc RTE_SPIRV_HEAD LIMIT 2048)
 foreach(s ${RTE_SHADER_SOURCES})
     set(f ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s})
@@ -55,6 +57,33 @@ target_compile_options(rte_core PRIVATE
     $<$<AND:$<BOOL:${RTE_WERROR}>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-Werror>)
 # The references round as written (rte/reference.h): no fused multiply-adds
 set_source_files_properties(src/reference.cpp src/reference_fsr.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+
+# rte_vk: the Vulkan backend on the emulator's borrowed device (rte/vk.h, rte/rte_vk.h). Built with
+# VK_NO_PROTOTYPES: its functions come from the emulator's getInstanceProcAddr and deviceProc.
+# An emulator that has its own Vulkan headers sets RTE_VULKAN_INCLUDE_DIR to them.
+set(RTE_VULKAN_INCLUDE_DIR "" CACHE PATH "Vulkan headers for rte_vk (empty: find_package(Vulkan))")
+if(RTE_VK AND NOT RTE_VULKAN_INCLUDE_DIR)
+    find_package(Vulkan QUIET)
+    if(NOT Vulkan_FOUND)
+        message(STATUS "RTE: no Vulkan headers found: rte_vk not built (set RTE_VULKAN_INCLUDE_DIR)")
+        set(RTE_VK OFF)
+    endif()
+endif()
+if(RTE_VK)
+    add_library(rte_vk STATIC src/vk_backend.cpp src/rte_vk_c.cpp)
+    add_library(rte::vk ALIAS rte_vk)
+    target_link_libraries(rte_vk PUBLIC rte_core)
+    if(RTE_VULKAN_INCLUDE_DIR)
+        target_include_directories(rte_vk PUBLIC ${RTE_VULKAN_INCLUDE_DIR})
+    else()
+        find_package(Vulkan REQUIRED)
+        target_link_libraries(rte_vk PUBLIC Vulkan::Headers)
+    endif()
+    target_compile_definitions(rte_vk PRIVATE VK_NO_PROTOTYPES)
+    target_compile_options(rte_vk PRIVATE
+        $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Wno-missing-field-initializers>
+        $<$<AND:$<BOOL:${RTE_WERROR}>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-Werror>)
+endif()
 
 if(RTE_TESTS)
     enable_testing()
@@ -88,6 +117,15 @@ if(RTE_TESTS)
         target_compile_options(test_gpu PRIVATE -Wall -Wextra -Wno-missing-field-initializers $<$<BOOL:${RTE_WERROR}>:-Werror>)
         add_test(NAME gpu COMMAND test_gpu)
         set_tests_properties(gpu PROPERTIES SKIP_RETURN_CODE 77)
+        # The backend under a fake emulator (tests/gpu/test_backend.cpp): with the Khronos
+        # validation layer installed, synchronization validation runs too
+        if(RTE_VK)
+            add_executable(test_backend tests/gpu/test_backend.cpp)
+            target_link_libraries(test_backend PRIVATE rte_vk Vulkan::Vulkan)
+            target_compile_options(test_backend PRIVATE -Wall -Wextra -Wno-missing-field-initializers $<$<BOOL:${RTE_WERROR}>:-Werror>)
+            add_test(NAME backend COMMAND test_backend)
+            set_tests_properties(backend PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
     endif()
 
     if(RTE_HAKUX_DIR)

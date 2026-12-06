@@ -57,6 +57,14 @@ int main()
     RT_CHECK(rte::config_set(c, "algo", "lanczos3"));
     RT_CHECK(c.algo == rte::Algo::Lanczos3);
     RT_CHECK(!rte::config_set(c, "algo", "fsrcnn"));      /* not made yet */
+    RT_CHECK(rte::config_set(c, "algo", "easu-rcas"));
+    RT_CHECK(c.algo == rte::Algo::EasuRcas);
+    RT_CHECK(d.sharpnessStops == 1.0f);
+    RT_CHECK(rte::config_set(c, "sharpness_stops", "0.5"));
+    RT_CHECK(c.sharpnessStops == 0.5f);
+    RT_CHECK(!rte::config_set(c, "sharpness_stops", "-1"));
+    RT_CHECK(!rte::config_set(c, "sharpness_stops", "9"));
+    RT_CHECK(!rte::config_set(c, "sharpness_stops", "1x"));
     RT_CHECK(rte::config_set(c, "stable_frames", "0"));
     RT_EQ(c.stableFrames, 0);
     RT_CHECK(rte::config_set(c, "frame_jobs", "4"));

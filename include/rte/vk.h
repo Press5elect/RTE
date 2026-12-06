@@ -1,0 +1,186 @@
+/*
+ * RTE - Runtime Texture Enhancement
+ * Copyright (C) 2026 Press5elect
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Additional terms (GPL-3.0 section 7(b)): keep the attribution "RTE by Press5elect"; see NOTICE.
+ * Additional terms (GPL-3.0 section 7(b)): keep the attribution "OGBox by Press5elect" for the
+ * image making taken from OGBox's vk/draw.c (up_make, up_make_bc); see NOTICE.
+ *
+ * The Vulkan backend: makes the scheduler's images (rte/scheduler.h Job) on the emulator's own
+ * device, recording into the emulator's own command buffer.
+ *
+ * Ownership. The emulator owns the instance, the device, the queue, every command buffer and the
+ * destruction timeline; RTE borrows them. RTE never creates an instance, a device or a queue,
+ * never submits, never waits (no fence, no vkQueueWaitIdle, no vkDeviceWaitIdle), and does not
+ * load those functions. It creates on the borrowed device only its pipelines, layouts, sampler,
+ * descriptor pools, query pool, and its images, views, buffers and their memory. Anything a
+ * recorded command may still use goes to Host::retire, which destroys it once the GPU has
+ * finished every submission recorded so far (OGBox's retire list); RTE frees nothing itself while
+ * it runs. ~Backend destroys what is left at once: call it with the device idle.
+ *
+ * Recording. make() records one image into cb, outside any render pass: compute dispatches, the
+ * copies and blits OGBox's up_make does, and the barriers between them; the image is ready for
+ * any shader stage's sampled reads (SHADER_READ_ONLY_OPTIMAL) for every command after it in the
+ * same queue. The first make() of a frame records one barrier first (all earlier commands'
+ * writes before RTE's reads), so the game's textures may come from any earlier pass. The
+ * pipeline and descriptor sets bound in cb are RTE's afterwards: the emulator binds its own again
+ * (TextureScheduler::frameEnd returns true when that is needed). finishFrame() closes the frame
+ * (its timestamps); call it after the scheduler's frameEnd, every frame.
+ *
+ * The images (as OGBox's up_make makes them; plan from rte/scaler.h, s = plan.shift):
+ *  - RGBA8: level 0 the filter's at the factor; levels 1..s-1 level 0 halved by linear blits;
+ *    levels s.. the game's levels texel for texel (copy_level).
+ *  - BC1..BC3 (the game's own format, plan.fmt): levels 0..s-1 the filter's at factor / 2^l,
+ *    encoded (bc_encode) into a buffer and copied into the level; levels s.. the game's blocks
+ *    copied as they are.
+ * The filter is plan.algo's: EdgeLanczos2, Lanczos3, Easu, or EasuRcas (easu_premul into an
+ * rgba16f image, then rcas with the configured sharpness).
+ *
+ * One thread (the emulator's render thread) calls everything.
+ */
+#ifndef RTE_VK_H
+#define RTE_VK_H
+
+#include "rte/scheduler.h"
+
+#include <vulkan/vulkan.h>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace rte {
+namespace vk {
+
+/* Handles for the emulator to destroy once the GPU has finished every submission recorded so
+ * far: each that is not VK_NULL_HANDLE (a view before its image, memory after its image or
+ * buffer) */
+struct Retired {
+    VkImageView view = VK_NULL_HANDLE;
+    VkImage image = VK_NULL_HANDLE;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+};
+
+/* What RTE borrows */
+struct Host {
+    PFN_vkGetInstanceProcAddr getInstanceProcAddr = nullptr;
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    std::uint32_t queueFamily = 0;          /* the family of the queue cb is submitted to */
+    /* The device's functions; null: vkGetDeviceProcAddr. An emulator that wraps its command
+     * recording (OGBox's batch wrapper) returns its wrappers for the vkCmd* names. */
+    PFN_vkVoidFunction (*deviceProc)(void *user, const char *name) = nullptr;
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+    void (*retire)(void *user, const Retired *r) = nullptr;     /* required */
+    void (*log)(void *user, const char *line) = nullptr;        /* optional: the boot log */
+    void *user = nullptr;
+};
+
+/* What the device offers RTE (logged once by logCaps, for the boot log) */
+struct Caps {
+    char deviceName[256] = {};
+    std::uint32_t apiVersion = 0, driverVersion = 0, vendorId = 0, deviceId = 0;
+    std::uint32_t queueCount = 0;           /* in Host::queueFamily */
+    std::uint32_t timestampBits = 0;        /* 0: no timestamps on that family */
+    float timestampPeriod = 0.0f;           /* ns a tick */
+    std::uint32_t subgroupSize = 0;
+    std::uint32_t maxImageDimension2D = 0;
+    std::uint64_t minStorageBufferOffsetAlignment = 0;
+    bool storageRgba8 = false;              /* R8G8B8A8_UNORM: storage + sampled (required) */
+    bool blitRgba8 = false;                 /* R8G8B8A8_UNORM: blit source and target, linear */
+    bool storageRgba16f = false;            /* R16G16B16A16_SFLOAT: storage + sampled (EasuRcas) */
+    bool bc[4] = {};                        /* [1..3]: BC1..BC3 sampled, transfer source and target */
+    bool shaderFloat16 = false, shaderInt8 = false;
+    bool memoryBudget = false;              /* VK_EXT_memory_budget */
+    bool pushDescriptor = false;            /* VK_KHR_push_descriptor (not used: logged only) */
+};
+
+/* The game's texture a job is made from */
+struct Source {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;      /* every level, as the game's draws sample it (its
+                                               format and swizzle are the picture's) */
+    VkFormat format = VK_FORMAT_UNDEFINED;  /* the image's format (BC: copied block for block) */
+    std::uint32_t w = 0, h = 0, levels = 1;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;   /* its layout, kept */
+};
+
+/* A cache entry's image */
+struct EntryImage {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;      /* every level, identity swizzle */
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    std::uint32_t shift = 0;                /* the image's level that is the game's level 0 */
+    Format fmt = Format::RGBA8;
+    std::uint64_t bytes = 0;
+};
+
+class Backend {
+public:
+    /* Null, with the reason in *why, when the device cannot (no storage RGBA8, a function missing)
+     * or an object cannot be made */
+    static std::unique_ptr<Backend> create(const Host &h, std::uint32_t entries, float sharpnessStops,
+                                           std::string *why);
+    ~Backend();
+    Backend(const Backend &) = delete;
+    Backend &operator=(const Backend &) = delete;
+
+    const Caps &caps() const { return caps_; }
+    void logCaps() const;
+
+    /* Whether job could be made from a source of that format (its plan's format and filter) */
+    bool canMake(const Job &job, VkFormat sourceFormat) const;
+    /* Record job's image into cb (see the top): false, nothing recorded, when it cannot be made */
+    bool make(VkCommandBuffer cb, const Job &job, const Source &src);
+    /* The entry's image goes (TextureScheduler's eviction): retired */
+    void evict(std::uint32_t entry);
+    const EntryImage *entry(std::uint32_t e) const;
+    /* After the scheduler's frameEnd, every frame */
+    void finishFrame(VkCommandBuffer cb);
+
+    /* The GPU time of the latest measured frame's images, ms; < 0 none measured yet */
+    double gpuMs() const { return gpuMs_; }
+    std::uint64_t bytesHeld() const { return held_; }
+
+    struct Impl;
+
+private:
+    Backend() = default;
+    std::unique_ptr<Impl> d_;
+    Caps caps_;
+    double gpuMs_ = -1.0;
+    std::uint64_t held_ = 0;
+};
+
+/* An Executor (rte/scheduler.h) that makes the scheduler's jobs with a Backend: the adapter
+ * gives each job's source and is told of each image made or evicted (OGBox: its bindless slot) */
+class BackendExecutor : public Executor {
+public:
+    struct Hooks {
+        bool (*source)(void *user, std::uint32_t id, Source *out) = nullptr;   /* required */
+        bool (*canMake)(void *user) = nullptr;                                 /* optional */
+        void (*made)(void *user, std::uint32_t entry, const EntryImage &img) = nullptr;
+        void (*evicted)(void *user, std::uint32_t entry) = nullptr;            /* before retiring */
+        void *user = nullptr;
+    };
+    BackendExecutor(Backend &b, VkCommandBuffer cb, const Hooks &h) : b_(b), cb_(cb), h_(h) {}
+    bool canMake() override;
+    void evicted(std::uint32_t entry) override;
+    bool make(const Job &job) override;
+
+private:
+    Backend &b_;
+    VkCommandBuffer cb_;
+    Hooks h_;
+};
+
+/* The Vulkan format of an image of f (RGBA8 or the BC format) */
+VkFormat vk_format(Format f);
+
+} // namespace vk
+} // namespace rte
+
+#endif

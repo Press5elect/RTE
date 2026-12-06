@@ -31,6 +31,9 @@ struct Config {
     std::uint64_t framePx = 8u << 20;       /* HLE_TEXUP_FRAME_PX: image texels made a frame */
     std::uint32_t frameJobs = 16;           /* HLE_TEXUP_FRAME_N: images made a frame */
     Algo algo = Algo::EdgeLanczos2;
+    float sharpnessStops = 1.0f;            /* EasuRcas: RCAS's sharpness in AMD's stops (0 the
+                                               sharpest, each stop half as sharp): 1, OGBox's
+                                               FSR1 default ("medium") */
     bool adaptive = false;                  /* AdaptiveScaler's memory rule (rte/scaler.h); off:
                                                the plan is OGBox's exactly */
 };
@@ -42,7 +45,8 @@ unsigned parse_factor(const char *s);
 std::uint64_t parse_budget_mib(const char *s, std::uint64_t fallback = 1024ull << 20);
 
 /* One setting by name ("factor", "keep_block_format", "budget_mib", "stable_frames",
- * "recent_frames", "entries", "frame_px", "frame_jobs", "algo" (edge-lanczos2 | lanczos3),
+ * "recent_frames", "entries", "frame_px", "frame_jobs",
+ * "algo" (edge-lanczos2 | lanczos3 | easu | easu-rcas), "sharpness_stops" (0..8),
  * "adaptive", "min_side", "max_side"). False: an unknown name or a value out of range, and the
  * config is left as it was. */
 bool config_set(Config &c, const char *name, const char *value);
