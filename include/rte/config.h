@@ -20,7 +20,7 @@
 namespace rte {
 
 struct Config {
-    unsigned factor = 0;                    /* 0 (off), 2 or 4: NC_HLE_TEXUP */
+    unsigned factor = 0;                    /* 0 (off), 2, 4 or 6 (6: not OGBox's): NC_HLE_TEXUP */
     bool keepBlockFormat = true;            /* BC textures' images in their own format: NC_HLE_TEXUP_BC */
     std::uint64_t budget = 1024ull << 20;   /* GPU bytes of images: HLE_TEXUP_BUDGET_MIB, NC_HLE_TEXUP_MIB */
     std::uint32_t minSide = 16;             /* HLE_TEXUP_MIN_SIDE */
@@ -38,7 +38,7 @@ struct Config {
                                                the plan is OGBox's exactly */
 };
 
-/* NC_HLE_TEXUP's reading: 2 or 4, anything else 0 (hle_texup_parse) */
+/* NC_HLE_TEXUP's reading: 2, 4 or 6, anything else 0 (hle_texup_parse, with 6 added) */
 unsigned parse_factor(const char *s);
 
 /* NC_HLE_TEXUP_MIB's reading: 64..4096 MiB, anything else the default (hle_texup_budget) */

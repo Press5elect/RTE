@@ -724,18 +724,30 @@ void scenario(rte::Algo algo, unsigned factor)
         RT_CHECK(img != nullptr);
         const rte::TextureState &st = sch.state(i);
         (void)st;
-        const uint32_t s = img->shift, f = 1u << s;
+        /* 6x: every level made (level 0 and its halvings), none of the game's, always RGBA8 */
+        const bool exact = factor != 6;
+        const uint32_t f = img->factor, n = img->levels, s = exact ? img->shift : n;
         RT_EQ(f, factor);
-        const uint32_t W = t.w * f, H = t.h * f, n = s + t.levels;
+        RT_CHECK(!exact || (1u << img->shift) == factor);
+        RT_EQ(n, exact ? img->shift + t.levels : 3u);
+        const uint32_t W = t.w * f, H = t.h * f;
         const unsigned wrap = ~(unsigned)t.clamp & 3u;
         const auto back = read_back(*img, W, H, n);
-        const unsigned bc = t.fmt == rte::Format::BC1 ? 1 : t.fmt == rte::Format::BC3 ? 3 : 0;
+        const unsigned bc = !exact ? 0 : t.fmt == rte::Format::BC1 ? 1 : t.fmt == rte::Format::BC3 ? 3 : 0;
         if (!bc) {
-            std::vector<uint8_t> ref((size_t)W * H * 4);
-            reference(algo, t.rgba[0].data(), t.w, t.h, f, wrap, c.sharpnessStops, ref.data());
-            filt.add(back[0].data(), ref.data(), ref.size());
+            /* (a BC source at 6x: its texels are the driver's decoding, which need not be
+             * rte::bc_decode's, so only its levels' halvings are compared) */
+            if (t.fmt == rte::Format::RGBA8) {
+                std::vector<uint8_t> ref((size_t)W * H * 4);
+                reference(algo, t.rgba[0].data(), t.w, t.h, f, wrap, c.sharpnessStops, ref.data());
+                filt.add(back[0].data(), ref.data(), ref.size());
+            }
             for (uint32_t l = 1; l < s; l++) {  /* halved: the 2 x 2 average of the level above */
                 const uint32_t pw = side(W, l - 1), lw = side(W, l), lh = side(H, l);
+                if ((pw & 1) || (side(H, l - 1) & 1)) {
+                    continue;                   /* an odd level above (6x: 99 -> 49): a linear
+                                                   blit, not a 2 x 2 average */
+                }
                 std::vector<uint8_t> avg((size_t)lw * lh * 4);
                 for (uint32_t y = 0; y < lh; y++) {
                     for (uint32_t x = 0; x < lw; x++) {
@@ -751,7 +763,7 @@ void scenario(rte::Algo algo, unsigned factor)
                 }
                 halved.add(back[l].data(), avg.data(), avg.size());
             }
-            for (uint32_t j = 0; j < t.levels; j++) {
+            for (uint32_t j = 0; exact && j < t.levels; j++) {
                 copied_bad += back[s + j] != t.rgba[j];
             }
         } else {
@@ -870,7 +882,7 @@ int main(int argc, char **argv)
 {
     init(argc > 1 ? std::atoi(argv[1]) : 0);
     for (rte::Algo a : { rte::Algo::EdgeLanczos2, rte::Algo::Lanczos3, rte::Algo::Easu, rte::Algo::EasuRcas }) {
-        for (unsigned f = 2; f <= 4; f += 2) {
+        for (unsigned f = 2; f <= 6; f += 2) {
             scenario(a, f);
         }
     }

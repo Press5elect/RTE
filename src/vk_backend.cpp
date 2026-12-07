@@ -575,9 +575,9 @@ bool Backend::canMake(const Job &job, VkFormat sourceFormat) const
         return false;
     }
     if (kind) {
-        return caps_.bc[kind] && sourceFormat == vk_format(p.fmt);
+        return plan_exact(p) && caps_.bc[kind] && sourceFormat == vk_format(p.fmt);
     }
-    return p.shift <= 1 || caps_.blitRgba8;
+    return (plan_exact(p) ? p.shift : p.levels) <= 1 || caps_.blitRgba8;
 }
 
 void Backend::evict(std::uint32_t e)
@@ -607,7 +607,9 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
     }
     evict(job.entry);                   /* (the scheduler evicted it first; a stale one goes) */
     const unsigned kind = bc_kind(p.fmt);
-    const std::uint32_t s = p.shift, n = p.levels, game = n > s ? n - s : 0;
+    /* s: the levels the filter and the halvings make. 2x, 4x: the shift, the game's levels below
+     * it; 6x: every level, none of the game's (rte/scaler.h) */
+    const std::uint32_t n = p.levels, s = plan_exact(p) ? p.shift : n, game = n > s ? n - s : 0;
     const VkFormat fmt = vk_format(p.fmt);
 
     /* step 1: every object */
@@ -830,7 +832,9 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
     e.image = m.image;
     e.view = m.view;
     e.memory = m.memory;
-    e.shift = s;
+    e.shift = p.shift;
+    e.factor = p.factor;
+    e.levels = n;
     e.fmt = p.fmt;
     e.bytes = p.bytes;
     held_ += p.bytes;

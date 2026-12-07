@@ -28,20 +28,26 @@ std::uint64_t level_bytes(Format f, std::uint32_t w, std::uint32_t h)
 bool plan_size(std::uint32_t w, std::uint32_t h, std::uint32_t levels, unsigned f, const Config &c, Plan *p)
 {
     while (f > 1 && (w * f > c.maxSide || h * f > c.maxSide)) {
-        f /= 2;
+        f = f == 6 ? 4 : f / 2;         /* 6x falls back to 4x, the next factor that is exact */
     }
     if (f < 2 || w < c.minSide || h < c.minSide || !levels) {
         return false;
     }
     p->factor = f;
-    p->shift = f == 4 ? 2 : 1;
+    p->shift = f >= 4 ? 2 : 1;
     p->w = w * f;
     p->h = h * f;
     std::uint32_t full = 1;
     for (std::uint32_t m = p->w > p->h ? p->w : p->h; m > 1; m >>= 1) {
         full++;
     }
-    p->levels = p->shift + levels < full ? p->shift + levels : full;
+    if (!plan_exact(*p)) {
+        /* 6x: no level of the image is the game's size, so none of the game's levels is copied;
+         * level 0 and two halvings (6x, 3x, 1.5x), every one at least the game's size */
+        p->levels = p->shift + 1 < full ? p->shift + 1 : full;
+    } else {
+        p->levels = p->shift + levels < full ? p->shift + levels : full;
+    }
     p->fmt = Format::RGBA8;
     p->bytes = 0;
     for (std::uint32_t l = 0; l < p->levels; l++) {
@@ -59,7 +65,7 @@ bool plan_at(const TextureDesc &d, const Config &c, unsigned f, Plan *p)
         return false;
     }
     p->algo = c.algo;
-    if (c.keepBlockFormat && d.fmt != Format::RGBA8) {
+    if (c.keepBlockFormat && d.fmt != Format::RGBA8 && plan_exact(*p)) {
         p->fmt = d.fmt;                 /* (vk/draw.c up_make: the bytes in blocks) */
         p->bytes = 0;
         for (std::uint32_t l = 0; l < p->levels; l++) {
@@ -77,11 +83,14 @@ bool choose(const TextureDesc &d, const Config &c, const Pressure &pr, Plan *p)
     if (classify(d, c) != Verdict::Eligible || !plan_at(d, c, c.factor, p)) {
         return false;
     }
-    if (c.adaptive && p->factor == 4) {
+    if (c.adaptive && p->factor >= 4) {
         const std::uint64_t free = pr.budget > pr.used ? pr.budget - pr.used : 0;
-        Plan two;
-        if (p->bytes > free && plan_at(d, c, 2, &two)) {
-            *p = two;
+        /* 6x tries 4x, then 2x; 4x tries 2x */
+        for (unsigned f = p->factor == 6 ? 4u : 2u; p->bytes > free && f >= 2; f /= 2) {
+            Plan lower;
+            if (plan_at(d, c, f, &lower)) {
+                *p = lower;
+            }
         }
     }
     return true;

@@ -13,8 +13,14 @@
  * s.. the game's levels, as many as a full chain of the image has room for; its bytes are RGBA8's,
  * or the game's block format's when the source is BC1-3 and keepBlockFormat is on.
  *
- * With Config::adaptive on (off by default), one rule is added: a 4x image that does not fit in
- * the budget's free bytes (Pressure) is planned at 2x instead of evicting others for it. Nothing
+ * 6x (not OGBox's): the factor is not a power of two, so no level of the image is the game's
+ * size. Its levels are level 0 and two halvings (6x, 3x, 1.5x), none of the game's levels is
+ * copied, and the image is RGBA8 whatever the game's format. When its sides do not fit maxSide,
+ * 6x falls back to 4x, then halves as before. plan_exact() tells the two kinds apart.
+ *
+ * With Config::adaptive on (off by default), one rule is added: a 4x (or 6x) image that does not
+ * fit in the budget's free bytes (Pressure) is planned at the next factor down (6x: 4x, then 2x)
+ * instead of evicting others for it. Nothing
  * else is adaptive yet: rules that need a console's measurements (GPU time, queue backlog) come
  * with the Vulkan backend and are not guessed here.
  */
@@ -29,8 +35,9 @@
 namespace rte {
 
 struct Plan {
-    std::uint32_t factor = 0;   /* 2 or 4 */
-    std::uint32_t shift = 0;    /* log2(factor): the image's level that is the game's level 0 */
+    std::uint32_t factor = 0;   /* 2, 4 or 6 */
+    std::uint32_t shift = 0;    /* log2(factor): the image's level that is the game's level 0
+                                   (6x: 2, the halvings after level 0; no level is the game's) */
     std::uint32_t w = 0, h = 0; /* the image's level 0 */
     std::uint32_t levels = 0;   /* the image's levels */
     std::uint64_t bytes = 0;    /* its GPU bytes in fmt */
@@ -44,13 +51,21 @@ struct Pressure {
     std::uint64_t used = 0;     /* bytes of images held now */
 };
 
+/* Whether the image's level `shift` is the game's level 0, the game's levels copied below it and
+ * a BC source's format kept (rte/vk.h): every factor but 6, so that any other factor plans
+ * exactly as OGBox's hle_texup_plan does (tests/parity) */
+inline bool plan_exact(const Plan &p)
+{
+    return p.factor != 6;
+}
+
 /* A BC block's bytes (0 for RGBA8): hle_texbc_block_bytes */
 std::uint32_t block_bytes(Format f);
 
 /* One level's bytes: blocks for BC (hle_texbc_level_bytes), 4 a texel for RGBA8 */
 std::uint64_t level_bytes(Format f, std::uint32_t w, std::uint32_t h);
 
-/* hle_texup_plan, exactly: false when no image (factor under 2 after halving, a side under
+/* hle_texup_plan, exactly, for 2x and 4x (6x as above): false when no image (factor under 2 after halving, a side under
  * minSide, no levels). The bytes are RGBA8's. */
 bool plan_size(std::uint32_t w, std::uint32_t h, std::uint32_t levels, unsigned f, const Config &c, Plan *p);
 

@@ -46,7 +46,7 @@ enum class ShaderId : unsigned {
 /* the shaders' push constants (rte_common.glsl RtePush), std430 */
 struct ShaderPush {
     std::uint32_t srcW, srcH;   /* the source's texels (bc_encode: the image's) */
-    std::uint32_t f;            /* the factor (2 or 4) */
+    std::uint32_t f;            /* the factor (2, 4 or 6) */
     std::uint32_t wrap;         /* bit 0 wraps on x, bit 1 on y; else the edge repeats */
     std::uint32_t dstW, dstH;   /* the result's texels (bc_encode: blocks) */
     std::uint32_t mode;         /* bc_encode: 1..3 (BC1..BC3) */

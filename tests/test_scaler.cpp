@@ -90,6 +90,42 @@ static void test_plan()
     RT_CHECK(!rte::plan_size(64, 64, 0, 2, c, &p));
 }
 
+/* 6x: level 0 and two halvings, none of the game's levels; 4x when 6x does not fit */
+static void test_plan6()
+{
+    rte::Config c;
+    rte::Plan p;
+    RT_CHECK(rte::plan_size(256, 128, 9, 6, c, &p));
+    RT_EQ(p.factor, 6);
+    RT_CHECK(!rte::plan_exact(p));
+    RT_EQ(p.shift, 2);
+    RT_EQ(p.w, 1536);
+    RT_EQ(p.h, 768);
+    RT_EQ(p.levels, 3);                         /* 1536, 768, 384: none the game's 256 */
+    RT_EQ(p.bytes, 1536ull * 768 * 4 + 768ull * 384 * 4 + 384ull * 192 * 4);
+    RT_CHECK(rte::plan_size(512, 64, 1, 6, c, &p));
+    RT_EQ(p.factor, 4);                         /* 3072 over maxSide: 4x, exact again */
+    RT_CHECK(rte::plan_exact(p));
+    RT_EQ(p.w, 2048);
+    RT_EQ(p.levels, 3);
+    RT_CHECK(rte::plan_size(1024, 64, 1, 6, c, &p));
+    RT_EQ(p.factor, 2);
+    RT_CHECK(rte::plan_size(1, 1, 1, 6, rte::Config{ 6, true, 1024ull << 20, 1 }, &p));
+    RT_EQ(p.levels, 3);                         /* 6 x 6, 3 x 3, 1 x 1 */
+    /* a BC source at 6x is planned RGBA8 */
+    c.factor = 6;
+    RT_CHECK(rte::choose(tex(64, 64, 7, rte::Format::BC1), c, rte::Pressure{ c.budget, 0 }, &p));
+    RT_CHECK(p.fmt == rte::Format::RGBA8);
+    RT_EQ(p.factor, 6);
+    /* the adaptive rule: 6x tries 4x, then 2x */
+    c.adaptive = true;
+    const rte::TextureDesc d = tex(256, 256, 9);
+    RT_CHECK(rte::choose(d, c, rte::Pressure{ c.budget, c.budget - (8u << 20) }, &p));
+    RT_EQ(p.factor, 4);                         /* 6x (~12 MiB) doesn't fit, 4x (~5.3 MiB) does */
+    RT_CHECK(rte::choose(d, c, rte::Pressure{ c.budget, c.budget - (1u << 20) }, &p));
+    RT_EQ(p.factor, 2);
+}
+
 static void test_blocks()
 {
     RT_EQ(rte::block_bytes(rte::Format::RGBA8), 0);
@@ -145,6 +181,7 @@ int main()
 {
     test_classify();
     test_plan();
+    test_plan6();
     test_blocks();
     test_adaptive();
     RT_DONE();

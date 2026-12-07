@@ -32,6 +32,7 @@ int main()
     RT_EQ(rte::parse_factor("0"), 0);
     RT_EQ(rte::parse_factor("2"), 2);
     RT_EQ(rte::parse_factor("4"), 4);
+    RT_EQ(rte::parse_factor("6"), 6);
     RT_EQ(rte::parse_factor("3"), 0);
     RT_EQ(rte::parse_factor("8"), 0);
     /* hle_texup_budget */
@@ -46,6 +47,10 @@ int main()
     RT_EQ(c.factor, 4);
     RT_CHECK(!rte::config_set(c, "factor", "3"));
     RT_EQ(c.factor, 4);                         /* a rejected value changes nothing */
+    RT_CHECK(rte::config_set(c, "factor", "6"));
+    RT_EQ(c.factor, 6);
+    RT_CHECK(rte::config_valid(c));
+    RT_CHECK(rte::config_set(c, "factor", "4"));
     RT_CHECK(rte::config_set(c, "keep_block_format", "0"));
     RT_CHECK(!c.keepBlockFormat);
     RT_CHECK(!rte::config_set(c, "keep_block_format", "maybe"));

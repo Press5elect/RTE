@@ -33,6 +33,8 @@
  *  - BC1..BC3 (the game's own format, plan.fmt): levels 0..s-1 the filter's at factor / 2^l,
  *    encoded (bc_encode) into a buffer and copied into the level; levels s.. the game's blocks
  *    copied as they are.
+ *  - 6x (not a power of two, rte/scaler.h): always RGBA8; level 0 the filter's at 6x, every other
+ *    level the one above halved by linear blits; none of the game's levels.
  * The filter is plan.algo's: EdgeLanczos2, Lanczos3, Easu, or EasuRcas (easu_premul into an
  * rgba16f image, then rcas with the configured sharpness).
  *
@@ -113,7 +115,10 @@ struct EntryImage {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;      /* every level, identity swizzle */
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    std::uint32_t shift = 0;                /* the image's level that is the game's level 0 */
+    std::uint32_t shift = 0;                /* the image's level that is the game's level 0
+                                               (2x, 4x; 6x: no level is, see factor) */
+    std::uint32_t factor = 0;               /* level 0 is the game's level 0 times this: 2, 4, 6 */
+    std::uint32_t levels = 0;               /* the image's levels */
     Format fmt = Format::RGBA8;
     std::uint64_t bytes = 0;
 };

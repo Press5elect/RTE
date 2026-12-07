@@ -44,6 +44,12 @@ hakux-native's `vk/draw.c` (`tiers11`), and RTE is compiled into the title from 
 | Vulkan backend | `rte/vk.h` | Makes the images in the emulator's command buffer, on its device (`rte_vk`, below) |
 | C interface | `rte/rte_c.h`, `rte/rte_vk.h` | All of the above for adapters written in C (OGBox's renderer) |
 
+Factors are 2x, 4x and 6x. 2x and 4x are OGBox's: the image's level 2 (4x) or 1 (2x) is the
+game's level 0, and the game's own levels are copied below it. 6x is RTE's own, for an emulator
+that renders at about six times the original resolution (a PS2 game at 4K): no level of a 6x image
+is the game's size, so it is level 0 and two halvings (6x, 3x, 1.5x), always RGBA8. A texture
+whose 6x image would be over 2048 texels a side gets 4x instead, then 2x.
+
 With the defaults, the scheduler, cache, plan and edge-directed filter do what OGBox's texture
 upscaling does now. The parity test checks this against OGBox's own `tex/texup.h` and
 `tex/texbc.h`: the filter gives the same bytes, the block encoder the same words, and the plan and
@@ -111,11 +117,12 @@ command pool or a command buffer, or presents; the test checks every name it ask
   left until a console shows that allocations cost something.
 
 The backend test is a small emulator: its own instance, device and queue, two frames in flight
-with fences, a retire list per frame. It runs every filter at 2x and 4x over RGBA8 and BC1/BC3
+with fences, a retire list per frame. It runs every filter at 2x, 4x and 6x over RGBA8 and BC1/BC3
 textures with levels, then checks:
 
 - the filter output against the CPU references;
-- the halved levels against a 2x2 average;
+- the halved levels against a 2x2 average (where the level above has even sides: 6x halves 99
+  texels to 49 by a linear blit);
 - the game levels and the BC blocks bit for bit;
 - eviction under the byte budget;
 - that every object RTE made is destroyed in the end.

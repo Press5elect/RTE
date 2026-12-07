@@ -66,7 +66,8 @@ void rte_vk_log_caps(const RteVk *v);
 bool rte_vk_make(RteVk *v, VkCommandBuffer cb, const RteJob *job, const RteVkSource *src);
 /* The entry's image goes (retired) */
 void rte_vk_evict(RteVk *v, uint32_t entry);
-/* The entry's image, view and shift; false: none */
+/* The entry's image, view and shift; false: none. A 6x image (the job's plan.factor 6) has no
+ * level of the game's size: its size and levels are the plan's w, h and levels */
 bool rte_vk_entry(const RteVk *v, uint32_t entry, VkImage *image, VkImageView *view, uint32_t *shift);
 /* After rte_frame_end, every frame (the frame's timestamps) */
 void rte_vk_finish_frame(RteVk *v, VkCommandBuffer cb);

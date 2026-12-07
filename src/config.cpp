@@ -53,7 +53,7 @@ bool read_bool(const char *s, bool *out)
 unsigned parse_factor(const char *s)
 {
     const int v = s ? std::atoi(s) : 0;     /* (hle_texup_parse reads it with atoi) */
-    return v == 2 || v == 4 ? static_cast<unsigned>(v) : 0u;
+    return v == 2 || v == 4 || v == 6 ? static_cast<unsigned>(v) : 0u;
 }
 
 std::uint64_t parse_budget_mib(const char *s, std::uint64_t fallback)
@@ -64,7 +64,7 @@ std::uint64_t parse_budget_mib(const char *s, std::uint64_t fallback)
 
 bool config_valid(const Config &c)
 {
-    return (c.factor == 0 || c.factor == 2 || c.factor == 4) && c.budget >= (64ull << 20) &&
+    return (c.factor == 0 || c.factor == 2 || c.factor == 4 || c.factor == 6) && c.budget >= (64ull << 20) &&
            c.budget <= (4096ull << 20) && c.minSide >= 1 && c.maxSide >= 2 * c.minSide &&
            c.maxSide <= 16384 && c.recentFrames >= 1 && c.entries >= 1 && c.entries <= 65536 &&
            c.frameJobs >= 1 && c.framePx >= 1 && c.sharpnessStops >= 0.0f && c.sharpnessStops <= 8.0f;
@@ -79,7 +79,7 @@ bool config_set(Config &c, const char *name, const char *value)
     std::uint64_t u = 0;
     bool b = false;
     if (!std::strcmp(name, "factor")) {
-        if (!read_u64(value, &u) || (u != 0 && u != 2 && u != 4)) {
+        if (!read_u64(value, &u) || (u != 0 && u != 2 && u != 4 && u != 6)) {
             return false;
         }
         n.factor = static_cast<unsigned>(u);
