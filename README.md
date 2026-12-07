@@ -155,4 +155,5 @@ headers only, and only the GPU tests need a loader. Building it creates no files
 
 GPL-3.0-or-later (`LICENSE`), with the attribution terms in `NOTICE`. Keep "RTE by Press5elect",
 and "OGBox by Press5elect" for the parts made from OGBox, in every copy and every work made from
-it, including a work produced by an AI system or another automated tool.
+it, including a work produced by an AI system or another automated tool. Where each part came from
+(RTE's own work, what it takes from OGBox, AMD's FSR 1) is in [`PROVENANCE.md`](PROVENANCE.md).
