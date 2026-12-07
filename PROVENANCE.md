@@ -11,9 +11,9 @@ adapter); RTE has had no release of its own.
 
 The following parts are RTE's own implementation work, written by Press5elect for RTE:
 
-- **The engine's design** (`docs/phase0-audit.md`): one texture enhancement engine shared by two
-  PS5 emulators, OGBox (original Xbox, hakuX) and Crux2 (PlayStation 2, PCSX2), from an audit of
-  both; the emulator keeps its own Vulkan device and RTE borrows it, never creating a device or a
+- **The engine's design** (`docs/phase0-audit.md`): one texture enhancement engine for
+  Press5elect's PS5 emulators that draw with Vulkan, designed from an audit of OGBox (original Xbox,
+  hakuX) and Crux2 (PlayStation 2, PCSX2); the emulator keeps its own Vulkan device and RTE borrows it, never creating a device or a
   queue, never submitting and never waiting for the GPU.
 - **The core** (C++17): every setting by name (`rte/config.h`, `src/config.cpp`), content keys
   (`rte/identity.h`), which textures may be enhanced (`rte/classifier.h`), the image's size,
