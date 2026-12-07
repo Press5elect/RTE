@@ -1,18 +1,25 @@
 # RTE: Runtime Texture Enhancement
 
-RTE by Press5elect: one texture enhancement engine for two PS5 emulators, OGBox (original Xbox,
-hakuX) and Crux2 (PlayStation 2, PCSX2). Each emulator links it statically and keeps its own
-Vulkan device; RTE borrows that device and records its work into the emulator's own command
-buffers. It never creates a device or a queue, never submits on its own and never waits for the
-GPU.
+RTE by Press5elect: one texture enhancement engine for PS5 emulators that draw with Vulkan. An
+emulator links it statically and keeps its own Vulkan device; RTE borrows that device and records
+its work into the emulator's own command buffers. It never creates a device or a queue, never
+submits on its own and never waits for the GPU. What ties it to an emulator is a small adapter in
+that emulator: where its textures are decoded, RTE is asked for the enhanced image.
 
-The design, and the audit of both emulators it rests on, is in
+| Emulator | Adapter |
+| --- | --- |
+| OGBox (original Xbox, hakuX) | Done: in OGBox 1.0.8 |
+| Crux2 (PlayStation 2, PCSX2) | Planned next; its texture cache was audited for it |
+| PSFlycast (Dreamcast, Flycast) | Possible: it draws with Vulkan and upscales textures with xBRZ on the CPU, which RTE could do on the GPU |
+| PSSwanStation (PlayStation, SwanStation) | Possible: SwanStation has a Vulkan renderer; its textures are read from the console's video memory as it draws, so the adapter has to find where to hook in |
+
+The design, and the audit of OGBox and Crux2 it started from, is in
 [`docs/phase0-audit.md`](docs/phase0-audit.md).
 
 ## Status
 
-Commits 1 to 4 of the roadmap in that document: the core, the shaders as precompiled compute
-SPIR-V, the Vulkan backend that records them on borrowed handles, and OGBox's adapter. **In OGBox
+Done: the core, the shaders as precompiled compute SPIR-V, the Vulkan backend that records them on
+borrowed handles, and OGBox's adapter (steps 1 to 4 of the five in the design document's plan). **In OGBox
 1.0.8** (released 2026-12-07): with texture upscaling on, Settings > Graphics > Textures >
 **Texture upscaling filter** chooses RTE's Edge-keeping (the default), Lanczos-3, FSR 1 or FSR 1 +
 sharpening, or Built-in (OGBox's own pass, without RTE); **Texture upscaling sharpening** sets
@@ -123,7 +130,7 @@ OGBox's own pass the frame rate was the same within what can be measured, and th
 better. Lanczos-3 and FSR 1 + sharpening ran clean too; no filter was clearly best, so Edge-keeping
 stays the default.
 
-Coming next: FSRCNN; then Crux2's adapter.
+Coming next: FSRCNN (the plan's step 5); then Crux2's adapter, and others as they are wanted.
 
 ## Building and testing
 
