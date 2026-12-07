@@ -12,10 +12,13 @@ The design, and the audit of both emulators it rests on, is in
 ## Status
 
 Commits 1 to 4 of the roadmap in that document: the core, the shaders as precompiled compute
-SPIR-V, the Vulkan backend that records them on borrowed handles, and OGBox's adapter. OGBox's
-texture upscaling hands RTE the making of its images when `NC_HLE_RTE=1` (off unless set), and
-draws them itself as before otherwise. The adapter is in hakux-native's `vk/draw.c`, and RTE is
-compiled into the title from OGBox's `ps5/tools/fetch-rte.sh`.
+SPIR-V, the Vulkan backend that records them on borrowed handles, and OGBox's adapter. **In OGBox
+1.0.8** (released 2026-12-07): with texture upscaling on, Settings > Graphics > Textures >
+**Texture upscaling filter** chooses RTE's Edge-keeping (the default), Lanczos-3, FSR 1 or FSR 1 +
+sharpening, or Built-in (OGBox's own pass, without RTE); **Texture upscaling sharpening** sets
+FSR 1 + sharpening's strength. Texture upscaling itself stays off by default. The adapter is in
+hakux-native's `vk/draw.c` (`tiers11`), and RTE is compiled into the title from OGBox's
+`ps5/tools/fetch-rte.sh` at `13fefc06f3`.
 
 | Part | Header | What it is |
 | --- | --- | --- |
@@ -113,8 +116,14 @@ with no validation message. The test was also run with each barrier between two 
 taken out, and the layer reported the hazard each time. The GPU times it prints are lavapipe's
 (software) and say nothing about a console.
 
-Coming next: FSRCNN; then Crux2's adapter. Nothing in this repository has run on a console yet.
-The first console run of OGBox with `NC_HLE_RTE=1` is the A/B against OGBox's own pass.
+On a PS5 (OGBox's test builds GJ and GK, a game at 4x texture upscaling): RTE made every image
+(374 in one run, none fell back to OGBox's pass), on RADV with BC1-BC3 and push descriptors, its
+GPU work 0.04-2.3 ms in a frame that made images, no Vulkan error. Against the same spots with
+OGBox's own pass the frame rate was the same within what can be measured, and the textures looked
+better. Lanczos-3 and FSR 1 + sharpening ran clean too; no filter was clearly best, so Edge-keeping
+stays the default.
+
+Coming next: FSRCNN; then Crux2's adapter.
 
 ## Building and testing
 
