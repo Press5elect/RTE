@@ -1,12 +1,15 @@
 # RTE: Runtime Texture Enhancement
 
-RTE by Press5elect: one texture enhancement engine for PS5 emulators that draw with Vulkan. An
-emulator links it statically and keeps its own Vulkan device; RTE borrows that device and records
-its work into the emulator's own command buffers. It never creates a device or a queue, never
-submits on its own and never waits for the GPU. What ties it to an emulator is a small adapter in
-that emulator: where its textures are decoded, RTE is asked for the enhanced image.
+RTE by Press5elect: a texture enhancement engine for apps that use Vulkan: games, emulators, or
+anything else that draws with it, on the PS5 or a PC. The app links it statically and keeps its own
+Vulkan device; RTE borrows that device and records its work into the app's own command buffers. It
+never creates a device or a queue, never submits on its own and never waits for the GPU. What ties
+it to an app is a small adapter in that app: where its textures are made, RTE is asked for the
+enhanced image.
 
-| Emulator | Adapter |
+Where it is used so far:
+
+| App | Adapter |
 | --- | --- |
 | OGBox (original Xbox, hakuX) | Done: in OGBox 1.0.8 |
 | Crux2 (PlayStation 2, PCSX2) | Planned next; its texture cache was audited for it |
