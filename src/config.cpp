@@ -107,6 +107,8 @@ bool config_set(Config &c, const char *name, const char *value)
             n.algo = Algo::Easu;
         } else if (!std::strcmp(value, "easu-rcas")) {
             n.algo = Algo::EasuRcas;
+        } else if (!std::strcmp(value, "fsrcnn")) {
+            n.algo = Algo::Fsrcnn;
         } else {
             return false;
         }

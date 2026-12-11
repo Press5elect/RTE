@@ -22,7 +22,8 @@ The design, and the audit of OGBox and Crux2 it started from, is in
 ## Status
 
 Done: the core, the shaders as precompiled compute SPIR-V, the Vulkan backend that records them on
-borrowed handles, and OGBox's adapter (steps 1 to 4 of the five in the design document's plan). **In OGBox
+borrowed handles, OGBox's adapter, and FSRCNN (all five steps of the design document's plan;
+FSRCNN is not yet in an OGBox release). **In OGBox
 1.0.8** (released 2026-12-07): with texture upscaling on, Settings > Graphics > Textures >
 **Texture upscaling filter** chooses RTE's Edge-keeping (the default), Lanczos-3, FSR 1 or FSR 1 +
 sharpening, or Built-in (OGBox's own pass, without RTE); **Texture upscaling sharpening** sets
@@ -39,7 +40,7 @@ hakux-native's `vk/draw.c` (`tiers11`), and RTE is compiled into the title from 
 | TextureCache | `rte/cache.h` | Images by key within a byte budget, least recently sampled out first, with generations |
 | TextureRegistry, TextureScheduler | `rte/registry.h`, `rte/scheduler.h` | When an image is made and which image a texture samples |
 | RTEStats | `rte/stats.h` | The counters for the emulator's log line |
-| References | `rte/reference.h` | Each shader's CPU reference: OGBox's edge-directed Lanczos-2, Lanczos-3, EASU, EASU + RCAS, OGBox's BC1/BC2/BC3 encoder |
+| References | `rte/reference.h` | Each shader's CPU reference: OGBox's edge-directed Lanczos-2, Lanczos-3, EASU, EASU + RCAS, FSRCNN, OGBox's BC1/BC2/BC3 encoder |
 | Shaders | `rte/shaders.h` | The compute shaders as SPIR-V words, their bindings and push constants |
 | Vulkan backend | `rte/vk.h` | Makes the images in the emulator's command buffer, on its device (`rte_vk`, below) |
 | C interface | `rte/rte_c.h`, `rte/rte_vk.h` | All of the above for adapters written in C (OGBox's renderer) |
@@ -68,6 +69,8 @@ buffer between its own passes.
 | `lanczos3` | Separable Lanczos-3, premultiplied alpha |
 | `easu` | AMD FSR1 EASU for textures: premultiplied alpha, wrap or clamp as the texture does |
 | `easu_premul` + `rcas` | EASU, then AMD FSR1 RCAS on premultiplied RGBA |
+| `fsrcnn` | The FSRCNN network on a texture's luma, one fused pass (below) |
+| `fsrcnn_merge` | The edge-directed filter's colour and alpha with FSRCNN's luma |
 | `bc_encode` | OGBox's BC1/BC2/BC3 encoder, so an upscaled DXT texture stays DXT |
 | `copy_level` | Copies one of the game's own levels through the emulator's view (its swizzle kept) |
 
@@ -82,9 +85,36 @@ Where RTE departs from AMD's FSR1 for textures, and why (each shader's header ha
 - EASU rounds its half-float temporary itself: drivers may round that store toward zero
   (lavapipe does), which moved up to 6% of RCAS's bytes by up to 6.
 
+### FSRCNN
+
+`Algo::Fsrcnn` (`fsrcnn` by name) is a small trained super-resolution network: FSRCNN (Dong, Loy
+and Tang, 2016) with the x2, x3 and x4 models trained by Saafke's FSRCNN_Tensorflow (Apache-2.0;
+`NOTICE`). The weights are embedded (`src/fsrcnn_weights.inc`, 106 KB, made by
+`tools/make-fsrcnn-weights.py` from the repository's files at a fixed revision, each checked by its
+SHA-256). The network runs on luma only, as it was trained:
+
+- the input is the texture's premultiplied luma, so a cut-out's hidden colour never reaches it;
+- `fsrcnn` is one compute pass: an 8 x 8 workgroup takes an 8 x 8 tile of the input and keeps every
+  layer of it in shared memory (23 KB), so no layer is written out between passes; 2x and 4x use
+  their own model, 6x runs x2 and then x3 on its result;
+- `fsrcnn_merge` takes the edge-directed filter's premultiplied colour and alpha at the same factor
+  and moves R, G and B alike by the difference between FSRCNN's luma and its own, each kept within
+  [0, alpha]: colour and alpha stay the edge filter's, the detail is FSRCNN's;
+- RTE's own level correction: the trained models do not return a flat area at its level (x3 and x4
+  are up to 3 levels in 255 off in the darks and at the top). Every layer of a flat input is flat,
+  so the error is computed exactly for 257 levels and each sub-texel, and subtracted. A flat colour
+  then stays within 1 of itself at every factor.
+
+The CPU reference (`rte::fsrcnn_luma` without the correction) gives OpenCV 4.14's `dnn_superres`
+output with the same models exactly, at x2, x3 and x4 (`tests/fsrcnn_vectors.h`, made by
+`tools/make-fsrcnn-vectors.py`). The device needs `R32_SFLOAT` as a storage image and 23 KB of
+compute shared memory; `logCaps()` says whether it can run (`FSRCNN yes`), and where it cannot
+`canMake` refuses, so the emulator's own pass makes the image. FSRCNN is fp32 throughout: an fp16
+path is left until a console shows the time is worth it.
+
 The GPU test (`-DRTE_GPU_TESTS=ON`) runs every shader on a Vulkan device and compares the results
 with the CPU references. On lavapipe (Mesa main), the float filters' largest difference is 1 in
-255, in at most 0.01% of the bytes; the block encoder gives the same words bit for bit.
+255, in at most 0.01% of the bytes (FSRCNN: 0.002%); the block encoder gives the same words bit for bit.
 
 ### The Vulkan backend
 
@@ -140,7 +170,7 @@ OGBox's own pass the frame rate was the same within what can be measured, and th
 better. Lanczos-3 and FSR 1 + sharpening ran clean too; no filter was clearly best, so Edge-keeping
 stays the default.
 
-Coming next: FSRCNN (the plan's step 5); then Crux2's adapter, and others as they are wanted.
+Coming next: FSRCNN in OGBox (step 5's last part), then other apps' adapters as they are wanted.
 
 ## Building and testing
 

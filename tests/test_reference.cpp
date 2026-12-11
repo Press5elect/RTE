@@ -11,10 +11,13 @@
  * polarity, a hard edge's ramp no wider than bilinear's), and for Lanczos-3 what holds for it
  * (solid colours, no leak, alpha in range, the kernel's values); the same of alpha-aware EASU
  * and EASU + RCAS; half floats; the block encoder's round trips (solid blocks exact, BC1's
- * transparency, BC2's and BC3's alpha within their steps, colours within the 5:6:5 box).
+ * transparency, BC2's and BC3's alpha within their steps, colours within the 5:6:5 box). FSRCNN:
+ * the network against OpenCV's run of the same models (tests/fsrcnn_vectors.h, within a byte),
+ * and the filter's properties (solid colours within a byte, no hidden colour in a cut-out).
  */
 #include "rte/reference.h"
 #include "rte_test.h"
+#include "fsrcnn_vectors.h"
 
 #include <cmath>
 #include <cstring>
@@ -253,6 +256,84 @@ static void bc_round_trips()
     }
 }
 
+/* The network against OpenCV's dnn_superres with the same models: within a byte of its rounded
+ * output wherever the network's input lies inside the image */
+static void fsrcnn_opencv()
+{
+    const unsigned N = kVecN, R = kVecR;
+    std::vector<float> y(N * N);
+    for (unsigned i = 0; i < N * N; i++) {
+        y[i] = kVecIn[i] / 255.0f;
+    }
+    const unsigned char *want[5] = { nullptr, nullptr, kVecOut2, kVecOut3, kVecOut4 };
+    for (unsigned s = 2; s <= 4; s++) {
+        std::vector<float> o(N * N * s * s);
+        rte::fsrcnn_luma(y.data(), N, N, s, 0, o.data(), false);
+        const unsigned n = (N - 2 * R) * s;
+        int worst = 0;
+        for (unsigned j = 0; j < n; j++) {
+            for (unsigned i = 0; i < n; i++) {
+                float v = o[(size_t)(R * s + j) * N * s + R * s + i];
+                v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+                const int d = std::abs((int)std::lrint(v * 255.0f) - (int)want[s][j * n + i]);
+                worst = d > worst ? d : worst;
+            }
+        }
+        printf("fsrcnn x%u against OpenCV: largest difference %d\n", s, worst);
+        RT_CHECK(worst <= 1);
+    }
+    size_t count = 0;
+    rte::fsrcnn_weights(&count);
+    RT_EQ(count, rte::fsrcnn_offset(4) + rte::fsrcnn_floats(4));
+}
+
+/* Solid colours within a byte (the network is not exactly the identity on a flat field), and in a
+ * red cut-out on transparent green no green beyond what blue gets: the luma's change is added to
+ * the three channels alike, so a texel with green but not as much blue would be the hidden colour */
+static void fsrcnn_properties()
+{
+    static const uint8_t cols[3][4] = { { 200, 100, 50, 255 }, { 10, 20, 30, 128 }, { 128, 128, 128, 255 } };
+    const unsigned fs[4] = { 2, 3, 4, 6 };
+    for (unsigned c = 0; c < 3; c++) {
+        for (unsigned f : fs) {
+            Img s = img(12, 12), d = img(12 * f, 12 * f);
+            for (uint32_t i = 0; i < 12 * 12; i++) {
+                std::memcpy(&s[4 * i], cols[c], 4);
+            }
+            rte::fsrcnn(s.data(), 12, 12, f, c & 1 ? 3 : 0, d.data());
+            int worst = 0;
+            for (uint32_t i = 0; i < 4 * 12 * f * 12 * f; i++) {
+                const int e = std::abs((int)d[i] - (int)cols[c][i & 3]);
+                worst = e > worst ? e : worst;
+            }
+            if (worst > 1) {
+                printf("fsrcnn solid colour %u at %ux: largest difference %d\n", c, f, worst);
+            }
+            RT_CHECK(worst <= 1);
+        }
+    }
+    for (unsigned f : fs) {
+        const uint32_t w = 24, h = 24;
+        Img s = img(w, h), d = img(w * f, h * f);
+        for (uint32_t y = 0; y < h; y++) {
+            for (uint32_t x = 0; x < w; x++) {
+                const float dx = (float)x - 11.5f, dy = (float)y - 11.5f;
+                const bool in = dx * dx + dy * dy < 49.0f;
+                put(s, w, x, y, in ? 255 : 0, in ? 0 : 255, 0, in ? 255 : 0);
+            }
+        }
+        rte::fsrcnn(s.data(), w, h, f, 0, d.data());
+        unsigned leak = 0, partial = 0;
+        for (uint32_t i = 0; i < w * f * h * f; i++) {
+            const uint8_t *q = &d[4 * i];
+            leak += q[3] && q[1] != q[2];
+            partial += q[3] && q[3] != 255;
+        }
+        RT_EQ(leak, 0);
+        RT_CHECK(partial > 0);
+    }
+}
+
 int main()
 {
     solid(rte::easu);
@@ -278,5 +359,7 @@ int main()
     hard_edge();
     kernels();
     lanczos3_ramp();
+    fsrcnn_opencv();
+    fsrcnn_properties();
     RT_DONE();
 }

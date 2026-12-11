@@ -97,7 +97,7 @@ void rte_vk_log_caps(const RteVk *v)
 
 bool rte_vk_make(RteVk *v, VkCommandBuffer cb, const RteJob *j, const RteVkSource *s)
 {
-    if (!j || !s || j->plan.fmt > RTE_FMT_BC3 || j->plan.algo > RTE_ALGO_EASU_RCAS) {
+    if (!j || !s || j->plan.fmt > RTE_FMT_BC3 || j->plan.algo > RTE_ALGO_FSRCNN) {
         return false;
     }
     rte::Job job;

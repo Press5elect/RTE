@@ -51,6 +51,17 @@ AMD FidelityFX Super Resolution 1.0 (EASU and RCAS)
   to GLSL by OGBox and changed by RTE for textures (each file's header says how). AMD's copyright
   notice and permission notice go with every copy of these parts, in source and in binaries.
 
+FSRCNN_Tensorflow's trained FSRCNN models (x2, x3, x4)
+  By Saafke (github.com/Saafke/FSRCNN_Tensorflow), Apache License 2.0:
+  licenses/FSRCNN_Tensorflow-LICENSE.txt.
+  In: src/fsrcnn_weights.inc (the models' weights as floats, extracted unchanged from the
+  repository's .pb files at revision 6a4812c4ef1c4f5947d79beafa32a05a6eb4a94d by
+  tools/make-fsrcnn-weights.py, which checks each file's SHA-256), and so in the library's binary.
+  RTE's shaders and C++ that run the network (shaders/fsrcnn.comp, src/reference_fsrcnn.cpp) are
+  RTE's own, written from the FSRCNN paper (Dong, Loy and Tang, "Accelerating the Super-Resolution
+  Convolutional Neural Network", ECCV 2016). The repository has no NOTICE file; its licence goes
+  with every copy of the weights, in source and in binaries.
+
 Third-party code, shaders or model weights added later are listed here with their licences, and
 keep their own notices.
 

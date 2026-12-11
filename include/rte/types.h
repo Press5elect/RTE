@@ -42,6 +42,7 @@ enum class Algo : std::uint8_t {
     Lanczos3 = 1,     /* plain separable Lanczos-3, premultiplied alpha */
     Easu = 2,         /* AMD FSR1 EASU for textures (alpha-aware) */
     EasuRcas = 3,     /* EASU, then AMD FSR1 RCAS on premultiplied RGBA (Config::sharpnessStops) */
+    Fsrcnn = 4,       /* FSRCNN on the luma, EdgeLanczos2 for colour and alpha (rte/reference.h fsrcnn) */
 };
 
 /* A texture as the adapter describes it */

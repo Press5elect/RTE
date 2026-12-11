@@ -58,6 +58,7 @@ int main(void)
     RT_EQ(rte_parse_budget_mib("100", 7), 100ull << 20);
     RT_EQ(rte_parse_algo("edge-lanczos2"), RTE_ALGO_EDGE_LANCZOS2);
     RT_EQ(rte_parse_algo("easu-rcas"), RTE_ALGO_EASU_RCAS);
+    RT_EQ(rte_parse_algo("fsrcnn"), RTE_ALGO_FSRCNN);
     RT_EQ(rte_parse_algo("fsr"), -1);
     RT_EQ(rte_parse_algo(NULL), -1);
     RT_EQ(rte_parse_sharpness_stops("0.5", 1.0f) == 0.5f, 1);

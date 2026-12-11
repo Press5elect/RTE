@@ -13,7 +13,8 @@
  * destruction timeline; RTE borrows them. RTE never creates an instance, a device or a queue,
  * never submits, never waits (no fence, no vkQueueWaitIdle, no vkDeviceWaitIdle), and does not
  * load those functions. It creates on the borrowed device only its pipelines, layouts, sampler,
- * descriptor pools, query pool, and its images, views, buffers and their memory. Anything a
+ * descriptor pools, query pool, FSRCNN's weights buffer (106 KB of weights and 30 KB of level
+ * tables, device-local, made with the backend), and its images, views, buffers and their memory. Anything a
  * recorded command may still use goes to Host::retire, which destroys it once the GPU has
  * finished every submission recorded so far (OGBox's retire list); RTE frees nothing itself while
  * it runs. ~Backend destroys what is left at once: call it with the device idle.
@@ -35,8 +36,13 @@
  *    copied as they are.
  *  - 6x (not a power of two, rte/scaler.h): always RGBA8; level 0 the filter's at 6x, every other
  *    level the one above halved by linear blits; none of the game's levels.
- * The filter is plan.algo's: EdgeLanczos2, Lanczos3, Easu, or EasuRcas (easu_premul into an
- * rgba16f image, then rcas with the configured sharpness).
+ * The filter is plan.algo's: EdgeLanczos2, Lanczos3, Easu, EasuRcas (easu_premul into an
+ * rgba16f image, then rcas with the configured sharpness), or Fsrcnn (fsrcnn into an r32f luma
+ * image, at 6x x2 into one and x3 into another, then fsrcnn_merge). The first make() with Fsrcnn
+ * records the weights' upload (vkCmdUpdateBuffer) into cb ahead of its passes; later frames' first
+ * barrier orders their reads after it. Caps::fsrcnn false (no R32_SFLOAT storage image, too little
+ * shared memory, no vkCmdUpdateBuffer): canMake refuses Fsrcnn, and the emulator's own pass
+ * makes the image.
  *
  * One thread (the emulator's render thread) calls everything.
  */
@@ -91,9 +97,12 @@ struct Caps {
     std::uint32_t subgroupSize = 0;
     std::uint32_t maxImageDimension2D = 0;
     std::uint64_t minStorageBufferOffsetAlignment = 0;
+    std::uint32_t maxComputeSharedMemorySize = 0;
     bool storageRgba8 = false;              /* R8G8B8A8_UNORM: storage + sampled (required) */
     bool blitRgba8 = false;                 /* R8G8B8A8_UNORM: blit source and target, linear */
     bool storageRgba16f = false;            /* R16G16B16A16_SFLOAT: storage + sampled (EasuRcas) */
+    bool fsrcnn = false;                    /* Fsrcnn: R32_SFLOAT storage + sampled, its shared
+                                               memory, vkCmdUpdateBuffer and its weights' buffer */
     bool bc[4] = {};                        /* [1..3]: BC1..BC3 sampled, transfer source and target */
     bool shaderFloat16 = false, shaderInt8 = false;
     bool memoryBudget = false;              /* VK_EXT_memory_budget */

@@ -12,8 +12,9 @@
  *   0  combined image sampler  the source (unnormalised reads, texelFetch: any sampler will do)
  *   1  storage image           the result, ShaderInfo::dstFormat (rgba8, or rgba16f for easu_premul)
  *   2  combined image sampler  rcas: the original source (for a transparent texel's colour)
- *   3  storage buffer          bc_encode: the blocks' 32-bit words
- * Dispatch: ceil(dstW / 8) x ceil(dstH / 8) x 1 (for bc_encode dstW x dstH are the blocks).
+ *   3  storage buffer          bc_encode: the blocks' 32-bit words; fsrcnn: the weights (read)
+ * Dispatch: ceil(dstW / 8) x ceil(dstH / 8) x 1 (for bc_encode dstW x dstH are the blocks; for fsrcnn
+ * ceil(srcW / 8) x ceil(srcH / 8): a workgroup an 8 x 8 tile of its input).
  *
  * The filters (rte/reference.h holds the CPU reference each must match):
  *   edge_lanczos2  OGBox's filter                       src -> dst (w f x h f), rgba8
@@ -23,6 +24,8 @@
  *   rcas           FSR1 RCAS on premultiplied RGBA      tmp (+ src) -> dst, rgba8; con = exp2(-stops)
  *   bc_encode      OGBox's BC1/BC2/BC3 encoder          image (srcW x srcH) -> words; mode = 1..3
  *   copy_level     the source's level mode, as it is    src level -> dst (dstW x dstH), rgba8
+ *   fsrcnn         FSRCNN at f (2, 3, 4) on the luma    src (mode 0: RGBA, 1: luma) -> dst, r32f
+ *   fsrcnn_merge   edge_lanczos2 with FSRCNN's luma     luma (+ src at 2) -> dst, rgba8
  */
 #ifndef RTE_SHADERS_H
 #define RTE_SHADERS_H
@@ -40,6 +43,8 @@ enum class ShaderId : unsigned {
     Rcas,
     BcEncode,
     CopyLevel,
+    Fsrcnn,
+    FsrcnnMerge,
     Count
 };
 
@@ -49,12 +54,12 @@ struct ShaderPush {
     std::uint32_t f;            /* the factor (2, 4 or 6) */
     std::uint32_t wrap;         /* bit 0 wraps on x, bit 1 on y; else the edge repeats */
     std::uint32_t dstW, dstH;   /* the result's texels (bc_encode: blocks) */
-    std::uint32_t mode;         /* bc_encode: 1..3 (BC1..BC3) */
+    std::uint32_t mode;         /* bc_encode: 1..3 (BC1..BC3); fsrcnn: 0 RGBA input, 1 luma */
     float con;                  /* rcas: the sharpness, exp2(-stops) */
 };
 static_assert(sizeof(ShaderPush) == 32, "ShaderPush is the shaders' 32-byte block");
 
-enum class StorageFormat : unsigned { None, Rgba8, Rgba16f };
+enum class StorageFormat : unsigned { None, Rgba8, Rgba16f, R32f };
 
 enum : std::uint32_t {
     kBindSource = 1u << 0,
@@ -69,6 +74,7 @@ struct ShaderInfo {
     std::size_t words;
     std::uint32_t bindings;     /* kBind* */
     StorageFormat dstFormat;    /* binding 1's format */
+    std::uint32_t shared;       /* bytes of shared memory a workgroup (0: none) */
 };
 
 constexpr std::uint32_t kShaderLocalSize = 8;

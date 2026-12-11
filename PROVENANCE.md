@@ -4,8 +4,8 @@ RTE (Runtime Texture Enhancement) is developed by Press5elect.
 
 Repository: https://github.com/Press5elect/RTE
 
-This record is current to RTE's commit 4 of the roadmap in `docs/phase0-audit.md` (OGBox's
-adapter); RTE has had no release of its own.
+This record is current to step 5 of the roadmap in `docs/phase0-audit.md` (FSRCNN); RTE has had
+no release of its own.
 
 ## RTE's own work
 
@@ -28,6 +28,12 @@ The following parts are RTE's own implementation work, written by Press5elect fo
   (`rte_common.glsl`).
 - **The CPU references** (`rte/reference.h`, `src/reference*.cpp`): each shader's arithmetic in
   C++, against which the GPU's output is tested.
+- **FSRCNN for textures** (`shaders/fsrcnn.comp`, `shaders/fsrcnn_merge.comp`,
+  `src/reference_fsrcnn.cpp`, `tools/make-fsrcnn-weights.py`, `tools/make-fsrcnn-vectors.py`):
+  the network as one fused compute pass with every layer of an 8 x 8 tile in shared memory, run on
+  a texture's premultiplied luma; the flat-field level correction; the merge into the
+  edge-directed filter's colour and alpha; 6x as x2 then x3. The models' weights are not RTE's
+  (below).
 - **The Vulkan backend on borrowed handles** (`rte/vk.h`, `rte/rte_vk.h`, `src/vk_backend.cpp`,
   `src/rte_vk_c.cpp`): the capability log, the pipelines, recording into the emulator's command
   buffer, temporaries handed to the emulator's retire callback, built with `VK_NO_PROTOTYPES`.
@@ -71,6 +77,11 @@ This file claims none of it:
   `licenses/FidelityFX-FSR-LICENSE.txt`): `ffx_fsr1.h`'s `FsrEasuF` and `FsrRcasF` (the 32-bit
   paths), by way of OGBox's GLSL ports, in `shaders/easu.comp`, `shaders/rcas.comp`,
   `src/reference_fsr.cpp` and their SPIR-V.
+- FSRCNN_Tensorflow's trained FSRCNN models, x2, x3 and x4 (Saafke, Apache-2.0,
+  `licenses/FSRCNN_Tensorflow-LICENSE.txt`): their weights, unchanged, in
+  `src/fsrcnn_weights.inc` (revision `6a4812c4ef1c4f5947d79beafa32a05a6eb4a94d`, each `.pb` file's
+  SHA-256 checked by `tools/make-fsrcnn-weights.py`). The network itself is the FSRCNN paper's
+  (Dong, Loy and Tang, ECCV 2016); RTE's code that runs it is RTE's own (below).
 
 Used, not carried: the Vulkan headers come from the emulator that builds RTE (OGBox's
 `external/`, or `RTE_VULKAN_INCLUDE_DIR`); glslang compiles the shaders to SPIR-V; Mesa's lavapipe

@@ -15,7 +15,7 @@
  *    command buffer (every name it asks for is recorded);
  *  - every object RTE creates is destroyed, by RTE's own failure paths, the retire list or the
  *    backend's destruction (counted per type);
- *  - the images: for each filter (EdgeLanczos2, Lanczos3, Easu, EasuRcas) at 2x and 4x, RGBA8
+ *  - the images: for each filter (EdgeLanczos2, Lanczos3, Easu, EasuRcas, Fsrcnn) at 2x, 4x and 6x, RGBA8
  *    sources (wrapping and clamped, with levels) and BC1 and BC3 sources (kept in their format):
  *    level 0 (BC: each new level) against the CPU reference, the halved levels against level 0,
  *    the game's levels against the source, bit for bit where they are copies;
@@ -637,15 +637,22 @@ void reference(rte::Algo a, const uint8_t *src, uint32_t w, uint32_t h, unsigned
     case rte::Algo::Lanczos3: rte::lanczos3_scale(src, w, h, f, wrap, dst); break;
     case rte::Algo::Easu: rte::easu(src, w, h, f, wrap, dst); break;
     case rte::Algo::EasuRcas: rte::easu_rcas(src, w, h, f, wrap, std::exp2(-stops), dst); break;
+    case rte::Algo::Fsrcnn: rte::fsrcnn(src, w, h, f, wrap, dst); break;
     default: rte::edge_lanczos2(src, w, h, f, wrap, dst); break;
     }
 }
 
 const char *algo_name(rte::Algo a)
 {
-    return a == rte::Algo::Lanczos3 ? "lanczos3" : a == rte::Algo::Easu ? "easu" : a == rte::Algo::EasuRcas ? "easu-rcas"
-                                                                                                         : "edge-lanczos2";
+    return a == rte::Algo::Lanczos3   ? "lanczos3"
+           : a == rte::Algo::Easu     ? "easu"
+           : a == rte::Algo::EasuRcas ? "easu-rcas"
+           : a == rte::Algo::Fsrcnn   ? "fsrcnn"
+                                      : "edge-lanczos2";
 }
+
+/* fsrcnn's largest difference a byte (test_gpu measures it on every image; RTE_GPU_TOL_FSRCNN) */
+constexpr int kFsrcnnTol = 1;
 
 void scenario(rte::Algo algo, unsigned factor)
 {
@@ -799,7 +806,7 @@ void scenario(rte::Algo algo, unsigned factor)
            algo_name(algo), factor, (unsigned long long)filt.bytes, (unsigned long long)filt.differ, filt.worst,
            halved.worst, (unsigned long long)bc_blocks, (unsigned long long)bcw.differ, bcw.worst,
            (unsigned long long)copied_bad, be->gpuMs());
-    RT_CHECK(filt.worst <= 1);
+    RT_CHECK(filt.worst <= (algo == rte::Algo::Fsrcnn ? kFsrcnnTol : 1));
     RT_CHECK(filt.differ * 100 < filt.bytes);
     RT_CHECK(halved.worst <= 1);
     RT_EQ(copied_bad, 0);
@@ -881,7 +888,8 @@ void eviction()
 int main(int argc, char **argv)
 {
     init(argc > 1 ? std::atoi(argv[1]) : 0);
-    for (rte::Algo a : { rte::Algo::EdgeLanczos2, rte::Algo::Lanczos3, rte::Algo::Easu, rte::Algo::EasuRcas }) {
+    for (rte::Algo a :
+         { rte::Algo::EdgeLanczos2, rte::Algo::Lanczos3, rte::Algo::Easu, rte::Algo::EasuRcas, rte::Algo::Fsrcnn }) {
         for (unsigned f = 2; f <= 6; f += 2) {
             scenario(a, f);
         }

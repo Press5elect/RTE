@@ -12,9 +12,12 @@
  *    tolerance, 1 (CMakeLists.txt), was measured: on lavapipe (Mesa main, December 2026) each
  *    filter's largest difference is 1, in 0.001% to 0.01% of the bytes (the test prints both).
  *    easu+rcas matched only once easu.comp rounded its rgba16f temporary itself: lavapipe's
- *    store rounds toward zero, which moved 4-6% of the bytes by up to 6.
+ *    store rounds toward zero, which moved 4-6% of the bytes by up to 6. fsrcnn (the network in
+ *    fp32, its sums in another order than the CPU's, then fsrcnn_merge) at 2x, 4x and 6x: largest
+ *    1, in 0.002% of the bytes (lavapipe, Mesa main 2026-12-06).
  * Images: noise with alpha, opaque blocks, a cut-out disc, a smooth gradient; sizes that are and
- * are not multiples of the 8 x 8 workgroup and of the 4 x 4 block; 2x and 4x; each wrap mode.
+ * are not multiples of the 8 x 8 workgroup and of the 4 x 4 block; 2x and 4x (fsrcnn 6x too);
+ * each wrap mode.
  *
  *   test_gpu [device index]      (VK_DRIVER_FILES picks the driver; lavapipe's ICD in CI)
  */
@@ -256,7 +259,9 @@ void dispatch(VkCommandBuffer cb, rte::ShaderId id, const Binds &bd, const rte::
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(cb, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     const uint32_t L = rte::kShaderLocalSize;
-    vkCmdDispatch(cb, (push.dstW + L - 1) / L, (push.dstH + L - 1) / L, 1);
+    const bool tiles = id == rte::ShaderId::Fsrcnn;     /* fsrcnn: a workgroup an 8 x 8 input tile */
+    const uint32_t gw = tiles ? push.srcW : push.dstW, gh = tiles ? push.srcH : push.dstH;
+    vkCmdDispatch(cb, (gw + L - 1) / L, (gh + L - 1) / L, 1);
 }
 
 VkCommandBuffer begin()
@@ -354,6 +359,75 @@ std::vector<uint8_t> run_filter(rte::ShaderId id, const std::vector<uint8_t> &px
     free_buffer(rb);
     if (tmp.img) {
         free_image(tmp);
+    }
+    free_image(dst);
+    free_image(src);
+    return out;
+}
+
+/* FSRCNN's buffer: the weights and the level tables, as the backend uploads them */
+Buffer g_fsr;
+
+void make_fsr()
+{
+    size_t n = 0;
+    const float *w = rte::fsrcnn_weights(&n);
+    std::vector<float> all(w, w + n);
+    for (unsigned sc = 2; sc <= 4; sc++) {
+        const std::vector<float> t = rte::fsrcnn_level_table(sc);
+        all.insert(all.end(), t.begin(), t.end());
+    }
+    g_fsr = make_buffer(all.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    std::memcpy(g_fsr.map, all.data(), all.size() * sizeof(float));
+}
+
+/* fsrcnn on the GPU: the network (x2 then x3 at 6x) into r32f lumas, then fsrcnn_merge */
+std::vector<uint8_t> run_fsrcnn(const std::vector<uint8_t> &px, uint32_t w, uint32_t h, unsigned f, unsigned wrap)
+{
+    const uint32_t dw = w * f, dh = h * f;
+    Image src = upload(px, w, h);
+    Image dst = make_image(dw, dh, VK_FORMAT_R8G8B8A8_UNORM, kOut);
+    Buffer rb = make_buffer((VkDeviceSize)dw * dh * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    const unsigned nets = f == 6 ? 2 : 1;
+    Image y[2];
+    VkCommandBuffer cb = begin();
+    uint32_t iw = w, ih = h;
+    for (unsigned k = 0; k < nets; k++) {
+        const unsigned m = f == 6 ? 2 + k : f;
+        y[k] = make_image(iw * m, ih * m, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        barrier(cb, y[k].img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        Binds bd;
+        bd.src = k ? y[k - 1].view : src.view;
+        bd.srcLayout = k ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        bd.dst = y[k].view;
+        bd.words = g_fsr.buf;
+        dispatch(cb, rte::ShaderId::Fsrcnn, bd, rte::ShaderPush{ iw, ih, m, wrap, iw * m, ih * m, k ? 1u : 0u, 0.0f });
+        barrier(cb, y[k].img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        iw *= m;
+        ih *= m;
+    }
+    barrier(cb, dst.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    Binds bm;
+    bm.src = y[nets - 1].view;
+    bm.srcLayout = VK_IMAGE_LAYOUT_GENERAL;
+    bm.dst = dst.view;
+    bm.orig = src.view;
+    dispatch(cb, rte::ShaderId::FsrcnnMerge, bm, rte::ShaderPush{ w, h, f, wrap, dw, dh, 0, 0.0f });
+    barrier(cb, dst.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkBufferImageCopy c{};
+    c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    c.imageExtent = { dw, dh, 1 };
+    vkCmdCopyImageToBuffer(cb, dst.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rb.buf, 1, &c);
+    finish(cb);
+    std::vector<uint8_t> out((size_t)dw * dh * 4);
+    std::memcpy(out.data(), rb.map, out.size());
+    free_buffer(rb);
+    for (unsigned k = 0; k < nets; k++) {
+        free_image(y[k]);
     }
     free_image(dst);
     free_image(src);
@@ -506,6 +580,7 @@ void init(int index)
     for (unsigned i = 0; i < (unsigned)rte::ShaderId::Count; i++) {
         g_pipes[i] = make_pipe((rte::ShaderId)i);
     }
+    make_fsr();
 }
 
 void shutdown()
@@ -516,6 +591,7 @@ void shutdown()
         vkDestroyPipelineLayout(g.dev, p.layout, nullptr);
         vkDestroyDescriptorSetLayout(g.dev, p.dsl, nullptr);
     }
+    free_buffer(g_fsr);
     vkDestroyDescriptorPool(g.dev, g_dpool, nullptr);
     vkDestroySampler(g.dev, g.sampler, nullptr);
     vkDestroyCommandPool(g.dev, g.pool, nullptr);
@@ -562,6 +638,28 @@ int main(int argc, char **argv)
         /* off at all: under one byte in a hundred (a rounding, not a wrong tap) */
         RT_CHECK(x.differ * 100 < x.bytes);
     }
+
+    /* fsrcnn: the network in float (its sums in another order on the GPU), then the edge filter */
+    Tally tf{ "fsrcnn", RTE_GPU_TOL_FSRCNN };
+    static const uint32_t fsizes[][2] = { { 16, 16 }, { 17, 23 }, { 40, 9 }, { 1, 1 }, { 3, 2 } };
+    for (const auto &sz : fsizes) {
+        for (unsigned kind = 0; kind < 4; kind++) {
+            for (unsigned f = 2; f <= 6; f += 2) {
+                for (unsigned wrap = 0; wrap < 4; wrap++) {
+                    const uint32_t w = sz[0], h = sz[1];
+                    const std::vector<uint8_t> s = test_image(w, h, kind);
+                    std::vector<uint8_t> ref((size_t)w * f * h * f * 4);
+                    rte::fsrcnn(s.data(), w, h, f, wrap, ref.data());
+                    compare(tf, run_fsrcnn(s, w, h, f, wrap), ref);
+                }
+            }
+        }
+    }
+    printf("test_gpu: %-14s %8llu bytes, %6llu differ (%.3f%%), largest %d (allowed %d)\n", tf.name,
+           (unsigned long long)tf.bytes, (unsigned long long)tf.differ, 100.0 * (double)tf.differ / (double)tf.bytes,
+           tf.worst, tf.tol);
+    RT_EQ(tf.over, 0);
+    RT_CHECK(tf.differ * 100 < tf.bytes);
 
     /* the block encoder: bit for bit */
     static const uint32_t bsizes[][2] = { { 16, 16 }, { 17, 23 }, { 64, 8 }, { 2, 1 }, { 36, 44 } };

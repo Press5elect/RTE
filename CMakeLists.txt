@@ -30,6 +30,7 @@ add_library(rte_core STATIC
     src/reference.cpp
     src/reference_bc.cpp
     src/reference_fsr.cpp
+    src/reference_fsrcnn.cpp
     src/rte_c.cpp
     src/scaler.cpp
     src/scheduler.cpp
@@ -40,8 +41,8 @@ target_include_directories(rte_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 
 # The embedded SPIR-V must be the shaders' as they are: tools/make-spirv.sh records each source's
 # SHA-256 in src/spirv/rte_spirv.inc; a shader changed since stops the configure (run the tool).
-set(RTE_SHADER_SOURCES rte_common.glsl edge_lanczos2.comp lanczos3.comp easu.comp rcas.comp bc_encode.comp
-    copy_level.comp)
+set(RTE_SHADER_SOURCES rte_common.glsl edge_lanczos2.glsl edge_lanczos2.comp lanczos3.comp easu.comp rcas.comp bc_encode.comp
+    copy_level.comp fsrcnn.comp fsrcnn_merge.comp)
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/src/spirv/rte_spirv.inc RTE_SPIRV_HEAD LIMIT 2048)
 foreach(s ${RTE_SHADER_SOURCES})
     set(f ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s})
@@ -56,7 +57,7 @@ target_compile_options(rte_core PRIVATE
     $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion>
     $<$<AND:$<BOOL:${RTE_WERROR}>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-Werror>)
 # The references round as written (rte/reference.h): no fused multiply-adds
-set_source_files_properties(src/reference.cpp src/reference_fsr.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+set_source_files_properties(src/reference.cpp src/reference_fsr.cpp src/reference_fsrcnn.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 
 # rte_vk: the Vulkan backend on the emulator's borrowed device (rte/vk.h, rte/rte_vk.h). Built with
 # VK_NO_PROTOTYPES: its functions come from the emulator's getInstanceProcAddr and deviceProc.
@@ -109,10 +110,12 @@ if(RTE_TESTS)
         set(RTE_GPU_TOL_L3 1 CACHE STRING "")
         set(RTE_GPU_TOL_EASU 1 CACHE STRING "")
         set(RTE_GPU_TOL_RCAS 1 CACHE STRING "")
+        set(RTE_GPU_TOL_FSRCNN 1 CACHE STRING "")
         add_executable(test_gpu tests/gpu/test_gpu.cpp)
         target_link_libraries(test_gpu PRIVATE rte_core Vulkan::Vulkan)
         target_compile_definitions(test_gpu PRIVATE RTE_GPU_TOL_EDGE=${RTE_GPU_TOL_EDGE} RTE_GPU_TOL_L3=${RTE_GPU_TOL_L3}
-                                   RTE_GPU_TOL_EASU=${RTE_GPU_TOL_EASU} RTE_GPU_TOL_RCAS=${RTE_GPU_TOL_RCAS})
+                                   RTE_GPU_TOL_EASU=${RTE_GPU_TOL_EASU} RTE_GPU_TOL_RCAS=${RTE_GPU_TOL_RCAS}
+                                   RTE_GPU_TOL_FSRCNN=${RTE_GPU_TOL_FSRCNN})
         # Vulkan structures are written { sType } with the rest zero: the warning is the idiom's
         target_compile_options(test_gpu PRIVATE -Wall -Wextra -Wno-missing-field-initializers $<$<BOOL:${RTE_WERROR}>:-Werror>)
         add_test(NAME gpu COMMAND test_gpu)

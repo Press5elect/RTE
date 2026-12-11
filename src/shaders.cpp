@@ -5,7 +5,8 @@
  * Additional terms (GPL-3.0 section 7(b)): keep the attribution "RTE by Press5elect"; see NOTICE.
  *
  * The embedded SPIR-V (rte/shaders.h). The words are tools/make-spirv.sh's; easu, easu_premul and
- * rcas are AMD's FSR1 (MIT, licenses/FidelityFX-FSR-LICENSE.txt) as changed by OGBox and RTE.
+ * rcas are AMD's FSR1 (MIT, licenses/FidelityFX-FSR-LICENSE.txt) as changed by OGBox and RTE; fsrcnn
+ * runs Saafke/FSRCNN_Tensorflow's models (Apache-2.0, licenses/FSRCNN_Tensorflow-LICENSE.txt).
  */
 #include "rte/shaders.h"
 
@@ -18,13 +19,17 @@ namespace {
 #define RTE_SPV(n) rte_spv_##n, sizeof(rte_spv_##n) / sizeof(rte_spv_##n[0])
 
 const ShaderInfo k_shaders[] = {
-    { "edge_lanczos2", RTE_SPV(edge_lanczos2), kBindSource | kBindResult, StorageFormat::Rgba8 },
-    { "lanczos3", RTE_SPV(lanczos3), kBindSource | kBindResult, StorageFormat::Rgba8 },
-    { "easu", RTE_SPV(easu), kBindSource | kBindResult, StorageFormat::Rgba8 },
-    { "easu_premul", RTE_SPV(easu_premul), kBindSource | kBindResult, StorageFormat::Rgba16f },
-    { "rcas", RTE_SPV(rcas), kBindSource | kBindResult | kBindOriginal, StorageFormat::Rgba8 },
-    { "bc_encode", RTE_SPV(bc_encode), kBindSource | kBindWords, StorageFormat::None },
-    { "copy_level", RTE_SPV(copy_level), kBindSource | kBindResult, StorageFormat::Rgba8 },
+    { "edge_lanczos2", RTE_SPV(edge_lanczos2), kBindSource | kBindResult, StorageFormat::Rgba8, 0 },
+    { "lanczos3", RTE_SPV(lanczos3), kBindSource | kBindResult, StorageFormat::Rgba8, 0 },
+    { "easu", RTE_SPV(easu), kBindSource | kBindResult, StorageFormat::Rgba8, 0 },
+    { "easu_premul", RTE_SPV(easu_premul), kBindSource | kBindResult, StorageFormat::Rgba16f, 0 },
+    { "rcas", RTE_SPV(rcas), kBindSource | kBindResult | kBindOriginal, StorageFormat::Rgba8, 0 },
+    { "bc_encode", RTE_SPV(bc_encode), kBindSource | kBindWords, StorageFormat::None, 0 },
+    { "copy_level", RTE_SPV(copy_level), kBindSource | kBindResult, StorageFormat::Rgba8, 0 },
+    /* fsrcnn: the input 20 x 20, layers 2 to 6 in 12 x 16 x 16 and 12 x 14 x 14 floats */
+    { "fsrcnn", RTE_SPV(fsrcnn), kBindSource | kBindResult | kBindWords, StorageFormat::R32f,
+      4 * (20 * 20 + 12 * 16 * 16 + 12 * 14 * 14) },
+    { "fsrcnn_merge", RTE_SPV(fsrcnn_merge), kBindSource | kBindResult | kBindOriginal, StorageFormat::Rgba8, 0 },
 };
 static_assert(sizeof(k_shaders) / sizeof(k_shaders[0]) == (unsigned)ShaderId::Count, "a ShaderInfo a shader");
 

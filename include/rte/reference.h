@@ -36,12 +36,29 @@
  * the GPU's words equal these bit for bit): kind 1..3 (BC1..BC3), w x h RGBA8 -> blocks row by
  * row, 2 words a BC1 block, 4 a BC2 or BC3 block; a block reaching past the image repeats its last
  * row or column. bc_decode gives a w x h image back.
+ *
+ * fsrcnn: FSRCNN (Dong, Loy and Tang, 2016), the trained models of Saafke/FSRCNN_Tensorflow
+ * (Apache-2.0, licenses/FSRCNN_Tensorflow-LICENSE.txt; the sub-pixel variant, 8,272 shared weights
+ * and 56 s^2 + 1 for the last layer), on the premultiplied luma Y = 0.299 R a + 0.587 G a +
+ * 0.114 B a: 2x, 3x and 4x by their own models, 6x by x2 and then x3 on its result. The network
+ * sees the source R = 6 texels past each edge as the source's addressing gives them (wrapped or
+ * repeated; the models were trained with zeros there, so texels within 6 of an edge differ from
+ * OpenCV's run of them). Then fsrcnn_merge: edge_lanczos2's premultiplied result for colour and
+ * alpha, its luma replaced by the network's (the difference added to R, G and B alike, each kept
+ * within [0, alpha]), unpremultiplied as edge_lanczos2 does.
+ * The level correction (RTE's, not FSRCNN's): these models do not give a flat field back exactly
+ * (measured: up to 2.7 levels of 255 off at x3 and 3.3 at x4, darks darker and whites off, and in
+ * a premultiplied texel at half alpha twice that). The network's response to a flat level is
+ * worked out exactly (every layer of a flat input is flat: fsrcnn_flat), and its error at the
+ * input texel's level, for each of the scale^2 sub-texels, is taken off the output. A solid colour
+ * then comes out as it went in; elsewhere the same bias is taken off.
  */
 #ifndef RTE_REFERENCE_H
 #define RTE_REFERENCE_H
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace rte {
 
@@ -73,6 +90,37 @@ std::size_t bc_words(unsigned kind, std::uint32_t w, std::uint32_t h);
 void bc_encode(unsigned kind, const std::uint8_t *src, std::uint32_t w, std::uint32_t h, std::uint32_t *words);
 
 void bc_decode(unsigned kind, const std::uint32_t *words, std::uint32_t w, std::uint32_t h, std::uint8_t *dst);
+
+/* FSRCNN's weights: the x2, x3 and x4 models one after another (tools/make-fsrcnn-weights.py) */
+constexpr std::size_t kFsrcnnShared = 8272;    /* the weights before the last layer's */
+constexpr unsigned kFsrcnnReach = 6;           /* the texels an output looks past its own */
+std::size_t fsrcnn_floats(unsigned scale);     /* one model's floats (scale 2, 3 or 4) */
+std::size_t fsrcnn_offset(unsigned scale);     /* where its model starts */
+const float *fsrcnn_weights(std::size_t *count);
+
+/* the network on a w x h luma image -> (w scale) x (h scale), unclamped; level: RTE's flat-field
+ * level correction (above) */
+void fsrcnn_luma(const float *y, std::uint32_t w, std::uint32_t h, unsigned scale, unsigned wrap, float *out,
+                 bool level);
+
+/* the network's output for a flat input v: its scale^2 sub-texels */
+void fsrcnn_flat(unsigned scale, float v, float *out);
+
+/* the level correction's table: at levels k / kFsrcnnLevels (k 0..kFsrcnnLevels), each sub-texel's
+ * error fsrcnn_flat - level, sub-texel fastest; and its value at v, linearly between levels */
+constexpr unsigned kFsrcnnLevels = 256;
+std::vector<float> fsrcnn_level_table(unsigned scale);
+float fsrcnn_level_error(const float *table, unsigned scale, float v, unsigned phase);
+
+/* the premultiplied luma of an RGBA8 image, the network's input */
+void fsrcnn_premul_luma(const std::uint8_t *src, std::uint32_t w, std::uint32_t h, float *y);
+
+/* edge_lanczos2 at f with the luma ysr ((w f) x (h f)) in place of its own */
+void fsrcnn_merge(const std::uint8_t *src, std::uint32_t w, std::uint32_t h, unsigned f, unsigned wrap,
+                  const float *ysr, std::uint8_t *dst);
+
+/* the whole filter, f 2, 3, 4 or 6 */
+void fsrcnn(const std::uint8_t *src, std::uint32_t w, std::uint32_t h, unsigned f, unsigned wrap, std::uint8_t *dst);
 
 } // namespace rte
 

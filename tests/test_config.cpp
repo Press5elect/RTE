@@ -61,7 +61,9 @@ int main()
     RT_CHECK(!rte::config_set(c, "budget_mib", "-512"));
     RT_CHECK(rte::config_set(c, "algo", "lanczos3"));
     RT_CHECK(c.algo == rte::Algo::Lanczos3);
-    RT_CHECK(!rte::config_set(c, "algo", "fsrcnn"));      /* not made yet */
+    RT_CHECK(rte::config_set(c, "algo", "fsrcnn"));
+    RT_CHECK(c.algo == rte::Algo::Fsrcnn);
+    RT_CHECK(!rte::config_set(c, "algo", "waifu2x"));     /* not made */
     RT_CHECK(rte::config_set(c, "algo", "easu-rcas"));
     RT_CHECK(c.algo == rte::Algo::EasuRcas);
     RT_CHECK(d.sharpnessStops == 1.0f);
