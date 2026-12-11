@@ -12,7 +12,7 @@ Where it is used so far:
 | App | Adapter |
 | --- | --- |
 | OGBox (original Xbox, hakuX) | Done: in OGBox 1.0.8 |
-| Crux2 (PlayStation 2, PCSX2) | Planned next; its texture cache was audited for it |
+| Crux2 (PlayStation 2, PCSX2) | Done: on Crux2's work branch, in its next release (2x, 4x and 6x; run on a console) |
 | PSFlycast (Dreamcast, Flycast) | Possible: it draws with Vulkan and upscales textures with xBRZ on the CPU, which RTE could do on the GPU |
 | PSSwanStation (PlayStation, SwanStation) | Possible: SwanStation has a Vulkan renderer; its textures are read from the console's video memory as it draws, so the adapter has to find where to hook in |
 
@@ -23,13 +23,26 @@ The design, and the audit of OGBox and Crux2 it started from, is in
 
 Done: the core, the shaders as precompiled compute SPIR-V, the Vulkan backend that records them on
 borrowed handles, OGBox's adapter, and FSRCNN (all five steps of the design document's plan;
-FSRCNN is not yet in an OGBox release). **In OGBox
+FSRCNN is not yet in an OGBox release), and after them Crux2's adapter (below). **In OGBox
 1.0.8** (released 2026-12-07): with texture upscaling on, Settings > Graphics > Textures >
 **Texture upscaling filter** chooses RTE's Edge-keeping (the default), Lanczos-3, FSR 1 or FSR 1 +
 sharpening, or Built-in (OGBox's own pass, without RTE); **Texture upscaling sharpening** sets
 FSR 1 + sharpening's strength. Texture upscaling itself stays off by default. The adapter is in
 hakux-native's `vk/draw.c` (`tiers11`), and RTE is compiled into the title from OGBox's
 `ps5/tools/fetch-rte.sh` at `13fefc06f3`.
+
+**In Crux2** (its work branch, not yet in a release; Crux2 `66fff0f`, `5db23eb`, `0635a74`): Settings >
+Picture > Graphics > **Texture Upscaling** (Off, the default; 2x, 4x, 6x), **Texture Upscaling
+Filter** (Edge-Keeping, FSR 1, FSR 1 + Sharpening) and **Texture Upscaling Sharpening**. The adapter
+is in Crux2's PCSX2 patch (`GS/Renderers/HW/GSTextureCache_RTE.cpp`) on PCSX2's hash cache: a
+texture the hash cache keeps by its contents (its `HashCacheKey` folded to RTE's key) is made by
+RTE once it has stayed the same for a second, and drawn in its place as a texture pack's is. The
+budget is 1 GB (2 GB at 6x), let go when a game closes; textures from 4 texels a side are upscaled;
+packs, mipmapped textures and palette textures converted on the GPU are left as they are. RTE is
+compiled into the title from Crux2's `ps5/tools/fetch-rte.sh` at `e3bcec4`. On a console: 4x with
+two games and all three filters, then 6x with five games, visibly sharper than 4x; RTE's
+GPU work 0.01-2.17 ms in a 10 s report, up to 2047 MiB held, every image let go at a game's close.
+6x (`e3bcec4`) was made for Crux2, which renders at about six times the PS2's resolution.
 
 | Part | Header | What it is |
 | --- | --- | --- |
@@ -170,7 +183,8 @@ OGBox's own pass the frame rate was the same within what can be measured, and th
 better. Lanczos-3 and FSR 1 + sharpening ran clean too; no filter was clearly best, so Edge-keeping
 stays the default.
 
-Coming next: FSRCNN in OGBox (step 5's last part), then other apps' adapters as they are wanted.
+Coming next: FSRCNN in OGBox (step 5's last part: OGBox test build GP) and in Crux2, then other
+apps' adapters as they are wanted.
 
 ## Building and testing
 
