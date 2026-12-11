@@ -45,6 +45,9 @@ typedef struct RteVkHost {
     void (*retire)(void *user, const RteVkRetired *r);  /* required */
     void (*log)(void *user, const char *line);          /* optional */
     void *user;
+    /* nonzero: shaderFloat16 is enabled on the device and FSRCNN runs in half precision (rte/vk.h
+     * Host::float16); 0: in 32 bits */
+    uint32_t float16;
 } RteVkHost;
 
 typedef struct RteVkSource {

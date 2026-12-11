@@ -30,6 +30,9 @@ const ShaderInfo k_shaders[] = {
     { "fsrcnn", RTE_SPV(fsrcnn), kBindSource | kBindResult | kBindWords, StorageFormat::R32f,
       4 * (20 * 20 + 12 * 16 * 16 + 12 * 14 * 14) },
     { "fsrcnn_merge", RTE_SPV(fsrcnn_merge), kBindSource | kBindResult | kBindOriginal, StorageFormat::Rgba8, 0 },
+    /* fsrcnn16: the input 20 x 20 halves, layers 2 to 6 in 6 x 16 x 16 and 6 x 14 x 14 half pairs */
+    { "fsrcnn16", RTE_SPV(fsrcnn16), kBindSource | kBindResult | kBindWords, StorageFormat::R32f,
+      2 * 20 * 20 + 4 * (6 * 16 * 16 + 6 * 14 * 14) },
 };
 static_assert(sizeof(k_shaders) / sizeof(k_shaders[0]) == (unsigned)ShaderId::Count, "a ShaderInfo a shader");
 

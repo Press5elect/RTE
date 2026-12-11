@@ -87,6 +87,7 @@ struct Emu {
 };
 
 Emu E;
+bool g_f16 = false;                     /* shaderFloat16 enabled on the device */
 int g_validation_errors = 0;
 
 /* what RTE asked for, and what it made and destroyed (by type) */
@@ -315,7 +316,15 @@ void init(int index)
     qi.queueFamilyIndex = E.family;
     qi.queueCount = 1;
     qi.pQueuePriorities = &prio;
+    /* shaderFloat16 where offered, as an emulator that wants FSRCNN in half precision enables it */
+    VkPhysicalDeviceShaderFloat16Int8Features q16{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
+    VkPhysicalDeviceFeatures2 q2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &q16 };
+    vkGetPhysicalDeviceFeatures2(E.phys, &q2);
+    g_f16 = q16.shaderFloat16 != VK_FALSE;
+    VkPhysicalDeviceShaderFloat16Int8Features e16{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
+    e16.shaderFloat16 = VK_TRUE;
     VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+    di.pNext = g_f16 ? &e16 : nullptr;
     di.queueCreateInfoCount = 1;
     di.pQueueCreateInfos = &qi;
     VK_OK(vkCreateDevice(E.phys, &di, nullptr, &E.dev));
@@ -619,6 +628,21 @@ void h_evicted(void *u, uint32_t)
 struct Diff {
     uint64_t bytes = 0, differ = 0;
     int worst = 0;
+    /* colour times alpha, and alpha: what a blend shows (half precision moves the stored colour of
+     * texels at alpha near 0 much, their blend not at all) */
+    void addPremul(const uint8_t *a, const uint8_t *b, size_t n)
+    {
+        for (size_t i = 0; i + 3 < n; i += 4) {
+            for (unsigned c = 0; c < 4; c++) {
+                const int ga = c == 3 ? a[i + 3] * 255 : a[i + c] * a[i + 3];
+                const int rb = c == 3 ? b[i + 3] * 255 : b[i + c] * b[i + 3];
+                const int d = (std::abs(ga - rb) + 127) / 255;
+                bytes++;
+                differ += d != 0;
+                worst = std::max(worst, d);
+            }
+        }
+    }
     void add(const uint8_t *a, const uint8_t *b, size_t n)
     {
         for (size_t i = 0; i < n; i++) {
@@ -651,10 +675,11 @@ const char *algo_name(rte::Algo a)
                                       : "edge-lanczos2";
 }
 
-/* fsrcnn's largest difference a byte (test_gpu measures it on every image; RTE_GPU_TOL_FSRCNN) */
-constexpr int kFsrcnnTol = 1;
+/* fsrcnn's largest difference a byte (test_gpu measures it on every image; RTE_GPU_TOL_FSRCNN), and
+ * in half precision colour times alpha's (RTE_GPU_TOL_FSRCNN16) */
+constexpr int kFsrcnnTol = 1, kFsrcnn16Tol = 3;
 
-void scenario(rte::Algo algo, unsigned factor)
+void scenario(rte::Algo algo, unsigned factor, bool f16 = false)
 {
     rte::Config c;
     c.factor = factor;
@@ -679,7 +704,8 @@ void scenario(rte::Algo algo, unsigned factor)
     h.queueFamily = E.family;
     h.deviceProc = device_proc;
     h.retire = retire;
-    h.log = algo == rte::Algo::EdgeLanczos2 && factor == 2 ? log_line : nullptr;
+    h.log = (algo == rte::Algo::EdgeLanczos2 && factor == 2) || (f16 && factor == 2) ? log_line : nullptr;
+    h.float16 = f16;
     std::string why;
     auto be = rte::vk::Backend::create(h, c.entries, c.sharpnessStops, &why);
     if (!be) {
@@ -719,6 +745,7 @@ void scenario(rte::Algo algo, unsigned factor)
 
     /* each image against its reference */
     Diff filt, halved, bcw;
+    double bc_err_gpu = 0.0, bc_err_ref = 0.0;   /* half precision: the BC blocks against the texels */
     uint64_t copied_bad = 0, bc_blocks = 0;
     for (uint32_t i = 0; i < tex.size(); i++) {
         const Tex &t = tex[i];
@@ -747,7 +774,11 @@ void scenario(rte::Algo algo, unsigned factor)
             if (t.fmt == rte::Format::RGBA8) {
                 std::vector<uint8_t> ref((size_t)W * H * 4);
                 reference(algo, t.rgba[0].data(), t.w, t.h, f, wrap, c.sharpnessStops, ref.data());
-                filt.add(back[0].data(), ref.data(), ref.size());
+                if (f16) {
+                    filt.addPremul(back[0].data(), ref.data(), ref.size());
+                } else {
+                    filt.add(back[0].data(), ref.data(), ref.size());
+                }
             }
             for (uint32_t l = 1; l < s; l++) {  /* halved: the 2 x 2 average of the level above */
                 const uint32_t pw = side(W, l - 1), lw = side(W, l), lh = side(H, l);
@@ -793,7 +824,20 @@ void scenario(rte::Algo algo, unsigned factor)
                 rte::bc_decode(bc, gw, lw, lh, gd.data());
                 rte::bc_decode(bc, wd.data(), lw, lh, rd.data());
                 Diff dd;
-                dd.add(gd.data(), rd.data(), gd.size());
+                if (f16) {
+                    /* half precision: the GPU's blocks as close to the 32-bit texels as the
+                     * reference's own blocks (two encodings of texels a level apart may pick other
+                     * endpoints: compared with each other, they differ by the encoding's error) */
+                    double ge = 0.0, re = 0.0;
+                    for (size_t i = 0; i < gd.size(); i++) {
+                        ge += std::abs((int)gd[i] - (int)ref[i]);
+                        re += std::abs((int)rd[i] - (int)ref[i]);
+                    }
+                    bc_err_gpu += ge;
+                    bc_err_ref += re;
+                } else {
+                    dd.add(gd.data(), rd.data(), gd.size());
+                }
                 bcw.worst = std::max(bcw.worst, dd.worst);
             }
             for (uint32_t j = 0; j < t.levels; j++) {
@@ -803,15 +847,23 @@ void scenario(rte::Algo algo, unsigned factor)
     }
     printf("test_backend: %-13s %ux: filter %llu bytes, %llu differ, largest %d; halved largest %d; "
            "BC %llu blocks, %llu differ (decoded: largest %d); game levels copied wrong: %llu; GPU %.3f ms\n",
-           algo_name(algo), factor, (unsigned long long)filt.bytes, (unsigned long long)filt.differ, filt.worst,
+           f16 ? "fsrcnn16 (xa)" : algo_name(algo), factor, (unsigned long long)filt.bytes, (unsigned long long)filt.differ, filt.worst,
            halved.worst, (unsigned long long)bc_blocks, (unsigned long long)bcw.differ, bcw.worst,
            (unsigned long long)copied_bad, be->gpuMs());
-    RT_CHECK(filt.worst <= (algo == rte::Algo::Fsrcnn ? kFsrcnnTol : 1));
-    RT_CHECK(filt.differ * 100 < filt.bytes);
+    RT_CHECK(filt.worst <= (f16 ? kFsrcnn16Tol : algo == rte::Algo::Fsrcnn ? kFsrcnnTol : 1));
+    RT_CHECK(filt.differ * (f16 ? 4 : 100) < filt.bytes);
+    RT_CHECK(!f16 || be->caps().fsrcnn16);
     RT_CHECK(halved.worst <= 1);
     RT_EQ(copied_bad, 0);
-    RT_CHECK(bcw.differ * 50 <= bcw.bytes);     /* at most 2% of blocks (a filter byte off by 1) */
+    /* at most 2% of blocks (a filter byte off by 1); in half precision, with more texels off by 1 or
+     * 2, a third (measured: 35% at 2x, 31% at 4x) */
+    RT_CHECK(bcw.differ * (f16 ? 2 : 50) <= bcw.bytes);
     RT_CHECK(bcw.worst <= 32);                  /* and those only by a palette step */
+    if (f16 && bc_err_ref > 0.0) {              /* (the encodings' mean error a byte: within 5%) */
+        printf("test_backend: fsrcnn16 (xa) %ux: BC blocks' error against the texels: %.4f, the reference's %.4f\n",
+               factor, bc_err_gpu / (double)bcw.bytes, bc_err_ref / (double)bcw.bytes);
+        RT_CHECK(bc_err_gpu <= bc_err_ref * 1.05);
+    }
 
     be.reset();
     for (Tex &t : tex) {
@@ -893,6 +945,13 @@ int main(int argc, char **argv)
         for (unsigned f = 2; f <= 6; f += 2) {
             scenario(a, f);
         }
+    }
+    if (g_f16) {                        /* FSRCNN in half precision (fsrcnn16.comp) */
+        for (unsigned f = 2; f <= 6; f += 2) {
+            scenario(rte::Algo::Fsrcnn, f, true);
+        }
+    } else {
+        printf("test_backend: fsrcnn16 skipped: no shaderFloat16 on this device\n");
     }
     eviction();
     /* what RTE asked for: nothing that submits, waits or makes the emulator's objects */

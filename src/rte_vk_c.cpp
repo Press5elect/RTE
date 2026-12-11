@@ -65,6 +65,7 @@ RteVk *rte_vk_create(const RteVkHost *h, uint32_t entries, float sharpness_stops
             x.queueFamily = h->queue_family;
             x.deviceProc = h->device_proc ? c_proc : nullptr;
             x.pipelineCache = h->pipeline_cache;
+            x.float16 = h->float16 != 0;
             x.retire = c_retire;
             x.log = c_log;
             x.user = v;

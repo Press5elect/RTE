@@ -596,8 +596,9 @@ After these five commits: the Crux2 adapter (`InjectHashCacheTexture` path with 
 Progress (2026-12-11): steps 1 to 4 done, OGBox 1.0.8. The Crux2 adapter done ahead of step 5, on
 Crux2's work branch (Crux2 `66fff0f`: the hash-cache hook in `GSTextureCache_RTE.cpp`, Settings >
 Picture > Graphics > Texture Upscaling), shown on a console at 4x and 6x; 6x itself added for it
-(`e3bcec4`). Step 5, FSRCNN, done in RTE (`cbd1970`, its fp32 path; fp16 waits for the console's
-numbers) and in OGBox's test build GP, not yet seen on a console.
+(`e3bcec4`). Step 5, FSRCNN, done in RTE (`cbd1970`, its fp32 path) and in OGBox's test builds GP
+and IL, both seen working on a console (IL at 6x). The fp16 path (`fsrcnn16`) is in RTE as the
+application's choice, off by default; its speed on a console is not yet measured.
 
 ---
 

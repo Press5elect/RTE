@@ -282,7 +282,7 @@ struct Backend::Impl {
         f.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout[i], 0, 1, &s, 0, nullptr);
         f.vkCmdPushConstants(cb, layout[i], VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
         const std::uint32_t L = kShaderLocalSize;
-        const bool tiles = id == ShaderId::Fsrcnn;    /* a workgroup an 8 x 8 tile of the input */
+        const bool tiles = id == ShaderId::Fsrcnn || id == ShaderId::Fsrcnn16; /* a workgroup an 8 x 8 tile */
         const std::uint32_t gw = tiles ? p.srcW : p.dstW, gh = tiles ? p.srcH : p.dstH;
         f.vkCmdDispatch(cb, (gw + L - 1) / L, (gh + L - 1) / L, 1);
     }
@@ -463,6 +463,8 @@ std::unique_ptr<Backend> Backend::create(const Host &h, std::uint32_t entries, f
         h.deviceProc ? h.deviceProc(h.user, "vkCmdUpdateBuffer") : vkGetDeviceProcAddr(h.device, "vkCmdUpdateBuffer"));
     c.fsrcnn = d.cmdUpdateBuffer && shader_info(ShaderId::Fsrcnn).shared <= c.maxComputeSharedMemorySize &&
                has(VK_FORMAT_R32_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+    c.fsrcnn16 = c.fsrcnn && h.float16 && c.shaderFloat16 &&
+                 shader_info(ShaderId::Fsrcnn16).shared <= c.maxComputeSharedMemorySize;
     vkGetPhysicalDeviceMemoryProperties(h.physicalDevice, &d.mem);
     if (c.timestampBits) {
         d.tsMask = c.timestampBits >= 64 ? ~0ull : (1ull << c.timestampBits) - 1;
@@ -483,6 +485,9 @@ std::unique_ptr<Backend> Backend::create(const Host &h, std::uint32_t entries, f
         const ShaderInfo &si = shader_info((ShaderId)i);
         if ((i == (unsigned)ShaderId::Fsrcnn || i == (unsigned)ShaderId::FsrcnnMerge) && !c.fsrcnn) {
             continue;                   /* (Fsrcnn cannot be made here: canMake says so) */
+        }
+        if (i == (unsigned)ShaderId::Fsrcnn16 && !c.fsrcnn16) {
+            continue;                   /* (fsrcnn.comp instead) */
         }
         VkDescriptorSetLayoutBinding lb[4];
         std::uint32_t n = 0;
@@ -533,6 +538,12 @@ std::unique_ptr<Backend> Backend::create(const Host &h, std::uint32_t entries, f
         for (unsigned sc2 = 2; sc2 <= 4; sc2++) {
             const std::vector<float> t = fsrcnn_level_table(sc2);
             d.fsrData.insert(d.fsrData.end(), t.begin(), t.end());
+        }
+        if (c.fsrcnn16) {               /* fsrcnn16.comp's halves after them (its P0) */
+            const std::vector<std::uint32_t> h16 = fsrcnn16_pack();
+            const std::size_t at = d.fsrData.size();
+            d.fsrData.resize(at + h16.size());
+            std::memcpy(d.fsrData.data() + at, h16.data(), h16.size() * 4);
         }
         VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
         bi.size = d.fsrData.size() * sizeof(float);
@@ -614,7 +625,8 @@ void Backend::logCaps() const
           "storage buffer alignment %llu",
           c.shaderFloat16 ? "yes" : "no", c.shaderInt8 ? "yes" : "no", c.memoryBudget ? "yes" : "no",
           c.pushDescriptor ? "yes" : "no", c.maxImageDimension2D, (unsigned long long)c.minStorageBufferOffsetAlignment);
-    d.log("rte: compute shared memory %u bytes, FSRCNN %s", c.maxComputeSharedMemorySize, c.fsrcnn ? "yes" : "no");
+    d.log("rte: compute shared memory %u bytes, FSRCNN %s%s", c.maxComputeSharedMemorySize, c.fsrcnn ? "yes" : "no",
+          !c.fsrcnn ? "" : c.fsrcnn16 ? ", in half precision" : d.host.float16 ? ", in 32 bits (half precision asked, not offered)" : ", in 32 bits");
 }
 
 bool Backend::canMake(const Job &job, VkFormat sourceFormat) const
@@ -665,6 +677,7 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
      * it; 6x: every level, none of the game's (rte/scaler.h) */
     const std::uint32_t n = p.levels, s = plan_exact(p) ? p.shift : n, game = n > s ? n - s : 0;
     const VkFormat fmt = vk_format(p.fmt);
+    const ShaderId net = caps_.fsrcnn16 ? ShaderId::Fsrcnn16 : ShaderId::Fsrcnn;  /* FSRCNN's network pass */
 
     /* step 1: every object */
     Made m;
@@ -733,11 +746,11 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
                              &st.y[k], &mm, &st.yv[k]);
                 if (ok) {
                     keep(st.yv[k], st.y[k], VK_NULL_HANDLE, mm);
-                    ok = (st.n[k] = d.set(ShaderId::Fsrcnn)) != VK_NULL_HANDLE;
+                    ok = (st.n[k] = d.set(net)) != VK_NULL_HANDLE;
                 }
                 if (ok) {
                     st.np[k] = ShaderPush{ iw, ih, mk, job.wrap & 3u, ow, oh, k ? 1u : 0u, 0.0f };
-                    d.write(st.n[k], ShaderId::Fsrcnn, k ? st.yv[k - 1] : src.view, k ? kGen : src.layout, st.yv[k],
+                    d.write(st.n[k], net, k ? st.yv[k - 1] : src.view, k ? kGen : src.layout, st.yv[k],
                             VK_NULL_HANDLE, d.fsrBuf, 0, VK_WHOLE_SIZE);
                 }
                 iw = ow;
@@ -856,7 +869,7 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
             for (std::uint32_t k = 0; k < st.nets; k++) {
                 d.barrier(cb, st.y[k], kAll, VK_IMAGE_LAYOUT_UNDEFINED, kGen, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, kCS,
                           VK_ACCESS_SHADER_WRITE_BIT);
-                d.dispatch(cb, ShaderId::Fsrcnn, st.n[k], st.np[k]);
+                d.dispatch(cb, net, st.n[k], st.np[k]);
                 d.barrier(cb, st.y[k], kAll, kGen, kGen, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS, VK_ACCESS_SHADER_READ_BIT);
             }
             d.dispatch(cb, filt, st.a, st.push);

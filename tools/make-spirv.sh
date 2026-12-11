@@ -31,8 +31,9 @@ shaders=(
     "copy_level copy_level.comp"
     "fsrcnn fsrcnn.comp"
     "fsrcnn_merge fsrcnn_merge.comp"
+    "fsrcnn16 fsrcnn16.comp"
 )
-sources=(rte_common.glsl edge_lanczos2.glsl edge_lanczos2.comp lanczos3.comp easu.comp rcas.comp bc_encode.comp copy_level.comp fsrcnn.comp fsrcnn_merge.comp)
+sources=(rte_common.glsl edge_lanczos2.glsl edge_lanczos2.comp lanczos3.comp easu.comp rcas.comp bc_encode.comp copy_level.comp fsrcnn.comp fsrcnn_merge.comp fsrcnn16.comp)
 
 version=$("$GLSLANG" --version | sed -n 's/^Glslang Version: *[0-9]*://p')
 out="$work/rte_spirv.inc"

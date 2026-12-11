@@ -85,6 +85,10 @@ struct Host {
     void (*retire)(void *user, const Retired *r) = nullptr;     /* required */
     void (*log)(void *user, const char *line) = nullptr;        /* optional: the boot log */
     void *user = nullptr;
+    /* The emulator enabled shaderFloat16 (VkPhysicalDeviceVulkan12Features or
+     * VkPhysicalDeviceShaderFloat16Int8Features) on the device and wants FSRCNN in half precision
+     * (fsrcnn16.comp; Caps::fsrcnn16). False: FSRCNN in 32 bits, as before */
+    bool float16 = false;
 };
 
 /* What the device offers RTE (logged once by logCaps, for the boot log) */
@@ -105,6 +109,9 @@ struct Caps {
                                                memory, vkCmdUpdateBuffer and its weights' buffer */
     bool bc[4] = {};                        /* [1..3]: BC1..BC3 sampled, transfer source and target */
     bool shaderFloat16 = false, shaderInt8 = false;
+    bool fsrcnn16 = false;                  /* Fsrcnn runs fsrcnn16.comp: Host::float16, shaderFloat16 and
+                                               its shared memory (else fsrcnn.comp, the same result
+                                               within 1 or 2 in 255) */
     bool memoryBudget = false;              /* VK_EXT_memory_budget */
     bool pushDescriptor = false;            /* VK_KHR_push_descriptor (not used: logged only) */
 };

@@ -42,7 +42,7 @@ target_include_directories(rte_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 # The embedded SPIR-V must be the shaders' as they are: tools/make-spirv.sh records each source's
 # SHA-256 in src/spirv/rte_spirv.inc; a shader changed since stops the configure (run the tool).
 set(RTE_SHADER_SOURCES rte_common.glsl edge_lanczos2.glsl edge_lanczos2.comp lanczos3.comp easu.comp rcas.comp bc_encode.comp
-    copy_level.comp fsrcnn.comp fsrcnn_merge.comp)
+    copy_level.comp fsrcnn.comp fsrcnn_merge.comp fsrcnn16.comp)
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/src/spirv/rte_spirv.inc RTE_SPIRV_HEAD LIMIT 2048)
 foreach(s ${RTE_SHADER_SOURCES})
     set(f ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s})
@@ -111,11 +111,12 @@ if(RTE_TESTS)
         set(RTE_GPU_TOL_EASU 1 CACHE STRING "")
         set(RTE_GPU_TOL_RCAS 1 CACHE STRING "")
         set(RTE_GPU_TOL_FSRCNN 1 CACHE STRING "")
+        set(RTE_GPU_TOL_FSRCNN16 3 CACHE STRING "")   # colour x alpha (fsrcnn16.comp: half precision)
         add_executable(test_gpu tests/gpu/test_gpu.cpp)
         target_link_libraries(test_gpu PRIVATE rte_core Vulkan::Vulkan)
         target_compile_definitions(test_gpu PRIVATE RTE_GPU_TOL_EDGE=${RTE_GPU_TOL_EDGE} RTE_GPU_TOL_L3=${RTE_GPU_TOL_L3}
                                    RTE_GPU_TOL_EASU=${RTE_GPU_TOL_EASU} RTE_GPU_TOL_RCAS=${RTE_GPU_TOL_RCAS}
-                                   RTE_GPU_TOL_FSRCNN=${RTE_GPU_TOL_FSRCNN})
+                                   RTE_GPU_TOL_FSRCNN=${RTE_GPU_TOL_FSRCNN} RTE_GPU_TOL_FSRCNN16=${RTE_GPU_TOL_FSRCNN16})
         # Vulkan structures are written { sType } with the rest zero: the warning is the idiom's
         target_compile_options(test_gpu PRIVATE -Wall -Wextra -Wno-missing-field-initializers $<$<BOOL:${RTE_WERROR}>:-Werror>)
         add_test(NAME gpu COMMAND test_gpu)

@@ -367,6 +367,7 @@ std::vector<uint8_t> run_filter(rte::ShaderId id, const std::vector<uint8_t> &px
 
 /* FSRCNN's buffer: the weights and the level tables, as the backend uploads them */
 Buffer g_fsr;
+bool g_f16 = false;                     /* shaderFloat16 enabled: fsrcnn16.comp runs */
 
 void make_fsr()
 {
@@ -377,12 +378,17 @@ void make_fsr()
         const std::vector<float> t = rte::fsrcnn_level_table(sc);
         all.insert(all.end(), t.begin(), t.end());
     }
+    const std::vector<uint32_t> h16 = rte::fsrcnn16_pack();     /* fsrcnn16.comp's halves, after them */
+    const size_t at = all.size();
+    all.resize(at + h16.size());
+    std::memcpy(all.data() + at, h16.data(), h16.size() * 4);
     g_fsr = make_buffer(all.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     std::memcpy(g_fsr.map, all.data(), all.size() * sizeof(float));
 }
 
 /* fsrcnn on the GPU: the network (x2 then x3 at 6x) into r32f lumas, then fsrcnn_merge */
-std::vector<uint8_t> run_fsrcnn(const std::vector<uint8_t> &px, uint32_t w, uint32_t h, unsigned f, unsigned wrap)
+std::vector<uint8_t> run_fsrcnn(const std::vector<uint8_t> &px, uint32_t w, uint32_t h, unsigned f, unsigned wrap,
+                                rte::ShaderId net = rte::ShaderId::Fsrcnn)
 {
     const uint32_t dw = w * f, dh = h * f;
     Image src = upload(px, w, h);
@@ -402,7 +408,7 @@ std::vector<uint8_t> run_fsrcnn(const std::vector<uint8_t> &px, uint32_t w, uint
         bd.srcLayout = k ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         bd.dst = y[k].view;
         bd.words = g_fsr.buf;
-        dispatch(cb, rte::ShaderId::Fsrcnn, bd, rte::ShaderPush{ iw, ih, m, wrap, iw * m, ih * m, k ? 1u : 0u, 0.0f });
+        dispatch(cb, net, bd, rte::ShaderPush{ iw, ih, m, wrap, iw * m, ih * m, k ? 1u : 0u, 0.0f });
         barrier(cb, y[k].img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         iw *= m;
@@ -557,7 +563,15 @@ void init(int index)
     qi.queueFamilyIndex = g.family;
     qi.queueCount = 1;
     qi.pQueuePriorities = &prio;
+    /* shaderFloat16 where offered: fsrcnn16.comp */
+    VkPhysicalDeviceShaderFloat16Int8Features f16{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
+    VkPhysicalDeviceFeatures2 f2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f16 };
+    vkGetPhysicalDeviceFeatures2(g.phys, &f2);
+    g_f16 = f16.shaderFloat16 != VK_FALSE;
+    VkPhysicalDeviceShaderFloat16Int8Features e16{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
+    e16.shaderFloat16 = g_f16 ? VK_TRUE : VK_FALSE;
     VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+    di.pNext = g_f16 ? &e16 : nullptr;
     di.queueCreateInfoCount = 1;
     di.pQueueCreateInfos = &qi;
     VK_OK(vkCreateDevice(g.phys, &di, nullptr, &g.dev));
@@ -578,6 +592,9 @@ void init(int index)
     dp.pPoolSizes = ps;
     VK_OK(vkCreateDescriptorPool(g.dev, &dp, nullptr, &g_dpool));
     for (unsigned i = 0; i < (unsigned)rte::ShaderId::Count; i++) {
+        if (i == (unsigned)rte::ShaderId::Fsrcnn16 && !g_f16) {
+            continue;
+        }
         g_pipes[i] = make_pipe((rte::ShaderId)i);
     }
     make_fsr();
@@ -660,6 +677,51 @@ int main(int argc, char **argv)
            tf.worst, tf.tol);
     RT_EQ(tf.over, 0);
     RT_CHECK(tf.differ * 100 < tf.bytes);
+
+    /* fsrcnn16: the network in half precision, against the same 32-bit reference */
+    if (g_f16) {
+        Tally th{ "fsrcnn16", 255 };     /* stored bytes: unpremultiplied, any at alpha near 0 */
+        Tally pm{ "fsrcnn16 x a", RTE_GPU_TOL_FSRCNN16 };
+        uint64_t sum = 0;
+        for (const auto &sz : fsizes) {
+            for (unsigned kind = 0; kind < 4; kind++) {
+                for (unsigned f = 2; f <= 6; f += 2) {
+                    for (unsigned wrap = 0; wrap < 4; wrap++) {
+                        const uint32_t w = sz[0], h = sz[1];
+                        const std::vector<uint8_t> s = test_image(w, h, kind);
+                        std::vector<uint8_t> ref((size_t)w * f * h * f * 4);
+                        rte::fsrcnn(s.data(), w, h, f, wrap, ref.data());
+                        const std::vector<uint8_t> gpu = run_fsrcnn(s, w, h, f, wrap, rte::ShaderId::Fsrcnn16);
+                        /* what the screen gets: colour times alpha (a texel at alpha 2 may change its
+                         * stored colour much and its blend not at all), and alpha itself */
+                        for (size_t i = 0; i < gpu.size(); i += 4) {
+                            for (unsigned c = 0; c < 4; c++) {
+                                const int g = c == 3 ? gpu[i + 3] * 255 : gpu[i + c] * gpu[i + 3];
+                                const int r = c == 3 ? ref[i + 3] * 255 : ref[i + c] * ref[i + 3];
+                                const int d = (std::abs(g - r) + 127) / 255;
+                                sum += (uint64_t)d;
+                                pm.bytes++;
+                                pm.differ += d != 0;
+                                pm.worst = d > pm.worst ? d : pm.worst;
+                                pm.over += d > pm.tol;
+                            }
+                        }
+                        compare(th, gpu, ref);
+                    }
+                }
+            }
+        }
+        printf("test_gpu: %-14s %8llu bytes, %6llu differ (%.3f%%), largest %d (stored bytes)\n", th.name,
+               (unsigned long long)th.bytes, (unsigned long long)th.differ,
+               100.0 * (double)th.differ / (double)th.bytes, th.worst);
+        printf("test_gpu: %-14s %8llu bytes, %6llu differ (%.3f%%), largest %d (allowed %d), mean %.4f\n", pm.name,
+               (unsigned long long)pm.bytes, (unsigned long long)pm.differ,
+               100.0 * (double)pm.differ / (double)pm.bytes, pm.worst, pm.tol, (double)sum / (double)pm.bytes);
+        RT_EQ(pm.over, 0);
+        RT_CHECK(pm.differ * 4 < pm.bytes);    /* under one value in four off (measured: 14%, by 1 to 3) */
+    } else {
+        printf("test_gpu: fsrcnn16       skipped: no shaderFloat16 on this device\n");
+    }
 
     /* the block encoder: bit for bit */
     static const uint32_t bsizes[][2] = { { 16, 16 }, { 17, 23 }, { 64, 8 }, { 2, 1 }, { 36, 44 } };

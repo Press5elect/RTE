@@ -122,8 +122,19 @@ The CPU reference (`rte::fsrcnn_luma` without the correction) gives OpenCV 4.14'
 output with the same models exactly, at x2, x3 and x4 (`tests/fsrcnn_vectors.h`, made by
 `tools/make-fsrcnn-vectors.py`). The device needs `R32_SFLOAT` as a storage image and 23 KB of
 compute shared memory; `logCaps()` says whether it can run (`FSRCNN yes`), and where it cannot
-`canMake` refuses, so the emulator's own pass makes the image. FSRCNN is fp32 throughout: an fp16
-path is left until a console shows the time is worth it.
+`canMake` refuses, so the emulator's own pass makes the image.
+
+FSRCNN runs in fp32 unless the application asks for half precision (`Host::float16`, `float16` in
+`RteVkHost`) on a device that enabled `shaderFloat16`; then `fsrcnn16` takes its place
+(`logCaps()`: `FSRCNN yes, in half precision`). It keeps the weights as packed f16 pairs and the
+layers in shared memory as f16 channel pairs (12 KB instead of 23 KB), and reads each input value
+once for all the outputs it feeds; the last layer and the level correction stay fp32. Against the
+fp32 reference, colour times alpha is at most 3 in 255 off (mean 0.14, 14% of the bytes differ, on
+lavapipe). The stored colour can differ more where alpha is near 0, because dividing by a tiny
+alpha magnifies the luma's last bits: the test isolated that to the f16 weights alone, so it is in
+the method, not a fault. BC blocks made from it are 0.6% further from the texels than the
+reference's. Whether it is faster on a console has not been measured, so it is the application's
+choice and off by default.
 
 The GPU test (`-DRTE_GPU_TESTS=ON`) runs every shader on a Vulkan device and compares the results
 with the CPU references. On lavapipe (Mesa main), the float filters' largest difference is 1 in
@@ -183,7 +194,8 @@ OGBox's own pass the frame rate was the same within what can be measured, and th
 better. Lanczos-3 and FSR 1 + sharpening ran clean too; no filter was clearly best, so Edge-keeping
 stays the default.
 
-Coming next: FSRCNN in OGBox (step 5's last part: OGBox test build GP) and in Crux2, then other
+FSRCNN ran on the console in OGBox test builds GP and IL (IL: 6x, 220 images, none fell back,
+59.9 fps once loaded). Coming next: FSRCNN in half precision in an OGBox test build, then other
 apps' adapters as they are wanted.
 
 ## Building and testing

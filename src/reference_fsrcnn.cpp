@@ -283,4 +283,77 @@ void fsrcnn(const std::uint8_t *src, std::uint32_t w, std::uint32_t h, unsigned 
     fsrcnn_merge(src, w, h, f, wrap, ysr.data(), dst);
 }
 
+
+std::vector<std::uint32_t> fsrcnn16_pack()
+{
+    std::vector<std::uint32_t> out;
+    const float *all = fsrcnn_weights(nullptr);
+    const auto pair = [&out](float lo, float hi) {
+        out.push_back((std::uint32_t)half_from_float(lo) | (std::uint32_t)half_from_float(hi) << 16);
+    };
+    for (unsigned s = 2; s <= 4; s++) {
+        const float *w = all + fsrcnn_offset(s);
+        /* fsrcnn.comp's offsets */
+        const float *w1 = w, *b1 = w1 + 56 * 25, *a1 = b1 + 56, *w2 = a1 + 56, *b2 = w2 + 12 * 56, *a2 = b2 + 12;
+        for (unsigned op = 0; op < 28; op++) {
+            for (unsigned k = 0; k < 25; k++) {
+                pair(w1[(2 * op) * 25 + k], w1[(2 * op + 1) * 25 + k]);
+            }
+        }
+        for (unsigned op = 0; op < 28; op++) {
+            pair(b1[2 * op], b1[2 * op + 1]);
+        }
+        for (unsigned op = 0; op < 28; op++) {
+            pair(a1[2 * op], a1[2 * op + 1]);
+        }
+        for (unsigned op = 0; op < 6; op++) {
+            for (unsigned c = 0; c < 56; c++) {
+                pair(w2[(2 * op) * 56 + c], w2[(2 * op + 1) * 56 + c]);
+            }
+        }
+        for (unsigned op = 0; op < 6; op++) {
+            pair(b2[2 * op], b2[2 * op + 1]);
+        }
+        for (unsigned op = 0; op < 6; op++) {
+            pair(a2[2 * op], a2[2 * op + 1]);
+        }
+        const float *l3 = a2 + 12;
+        for (unsigned L = 0; L < 4; L++) {
+            const float *lw = l3 + L * (12 * 12 * 9 + 24), *lb = lw + 12 * 12 * 9, *la = lb + 12;
+            for (unsigned op = 0; op < 6; op++) {
+                for (unsigned c = 0; c < 12; c++) {
+                    for (unsigned k = 0; k < 9; k++) {
+                        pair(lw[((2 * op) * 12 + c) * 9 + k], lw[((2 * op + 1) * 12 + c) * 9 + k]);
+                    }
+                }
+            }
+            for (unsigned op = 0; op < 6; op++) {
+                pair(lb[2 * op], lb[2 * op + 1]);
+            }
+            for (unsigned op = 0; op < 6; op++) {
+                pair(la[2 * op], la[2 * op + 1]);
+            }
+        }
+        const float *w7 = l3 + 4 * (12 * 12 * 9 + 24), *b7 = w7 + 56 * 12, *a7 = b7 + 56, *w8 = a7 + 56;
+        for (unsigned op = 0; op < 28; op++) {
+            for (unsigned c = 0; c < 12; c++) {
+                pair(w7[(2 * op) * 12 + c], w7[(2 * op + 1) * 12 + c]);
+            }
+        }
+        for (unsigned op = 0; op < 28; op++) {
+            pair(b7[2 * op], b7[2 * op + 1]);
+        }
+        for (unsigned op = 0; op < 28; op++) {
+            pair(a7[2 * op], a7[2 * op + 1]);
+        }
+        const unsigned n8 = s * s;
+        for (unsigned op = 0; op < (n8 + 1) / 2; op++) {
+            for (unsigned c = 0; c < 56; c++) {
+                pair(w8[(2 * op) * 56 + c], 2 * op + 1 < n8 ? w8[(2 * op + 1) * 56 + c] : 0.0f);
+            }
+        }
+    }
+    return out;
+}
+
 } // namespace rte

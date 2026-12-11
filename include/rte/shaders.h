@@ -45,6 +45,7 @@ enum class ShaderId : unsigned {
     CopyLevel,
     Fsrcnn,
     FsrcnnMerge,
+    Fsrcnn16,                   /* fsrcnn in half precision (shaderFloat16): Fsrcnn's bindings and result */
     Count
 };
 

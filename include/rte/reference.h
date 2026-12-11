@@ -110,6 +110,14 @@ void fsrcnn_flat(unsigned scale, float v, float *out);
  * error fsrcnn_flat - level, sub-texel fastest; and its value at v, linearly between levels */
 constexpr unsigned kFsrcnnLevels = 256;
 std::vector<float> fsrcnn_level_table(unsigned scale);
+
+/* fsrcnn16.comp's weights: each model's (x2, x3, x4) as 32-bit words of two IEEE halves (round to
+ * nearest even), a word an output channel pair (the even channel low): layer 1's weights by pair
+ * then tap, its biases and slopes; layer 2's by pair then input; layers 3 to 6 by pair, input,
+ * tap, then biases and slopes; layer 7 as layer 2; layer 8's weights by pair then input (an odd
+ * last channel paired with 0). Its bias stays in fsrcnn.comp's 32 bits. 4136 + 56 ceil(s^2 / 2)
+ * words a model, x2 first (half_from_float). */
+std::vector<std::uint32_t> fsrcnn16_pack();
 float fsrcnn_level_error(const float *table, unsigned scale, float v, unsigned phase);
 
 /* the premultiplied luma of an RGBA8 image, the network's input */
