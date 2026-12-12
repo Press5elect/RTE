@@ -229,6 +229,12 @@ cmake -S . -B build -G Ninja -DRTE_GPU_TESTS=ON
 VK_DRIVER_FILES=/path/to/lvp_icd.x86_64.json VK_LAYER_PATH=/path/to/explicit_layer.d ctest --test-dir build --output-on-failure
 ```
 
+The backend test compares the blocks it encodes from a BC1 or BC3 game texture with
+`rte::bc_encode` of the reference's texels, so it needs a driver that decodes BC as
+`rte::bc_decode` does. Mesa's nightly lavapipe does (at most 1 off). The lavapipe that Ubuntu ships
+with LLVM 20 does not: BC1 is up to 255 off (its punch-through alpha) and BC3 up to 6. On that
+driver the test fails its BC checks, without any fault in RTE.
+
 Under AddressSanitizer the backend test keeps the driver library loaded (`dlclose` does nothing in
 that build). Otherwise LeakSanitizer reports lavapipe's own globals once the loader unloads it.
 
