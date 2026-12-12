@@ -52,8 +52,6 @@ struct Fns {
 constexpr std::uint32_t kRing = 8;          /* frames of timestamps kept */
 constexpr std::uint32_t kPoolSets = 128;    /* descriptor sets a pool */
 
-/* the smallest network step the cost of a layer texel is learnt from */
-constexpr std::uint64_t kNetLearnUnits = 256u * 1024u;
 const VkImageSubresourceRange kAll = { VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1 };
 
 VkImageSubresourceRange levels_of(std::uint32_t l0, std::uint32_t n)
@@ -156,6 +154,11 @@ struct Backend::Impl {
     std::uint64_t slotPx[kRing] = {};
     std::uint32_t slotAlgos[kRing] = {};
     std::uint64_t slotUnits[kRing] = {};    /* network layers recorded, in source texels (netStep) */
+    /* the costs learnt from sums over frames (Backend::kLearnPx, kLearnUnits): by Algo, the GPU
+     * time and level-0 texels of the frames that used that filter alone; and of those that only
+     * stepped networks */
+    double learnMs[8] = {}, learnNetMs = 0.0;
+    std::uint64_t learnPx[8] = {}, learnUnits = 0;
     std::uint64_t tsMask = ~0ull;
 
     void log(const char *fmt, ...) const
@@ -1575,25 +1578,37 @@ void Backend::finishFrame(VkCommandBuffer cb)
             stats_.jobs += d.slotJobs[old];
             stats_.px += d.slotPx[old];
             const std::uint32_t a = d.slotAlgos[old];
+            /* A frame's timestamps take in more than RTE's work (a console log: an Esr layer's cost
+             * read 13-20 ns a texel from steps of millions of texels, up to 1900 from steps of a few
+             * thousand; the edge filter's 0.2 to 38 ns a texel frame by frame), and steps in bands
+             * are small: each cost is learnt from the sums of many frames' time and work, once they
+             * hold kLearnPx texels (a filter's) or kLearnUnits layer texels (a network's) */
+            const auto learn = [](double &m, double ms, std::uint64_t n) {
+                const double ns = ms * 1.0e6 / (double)n;
+                m = m < 0.0 ? ns : 0.75 * m + 0.25 * ns;
+            };
             if (d.slotPx[old] && a && !(a & (a - 1))) {     /* one filter alone: its cost a texel */
                 unsigned k = 0;
                 while (!(a >> k & 1u)) {
                     k++;
                 }
-                const double ns = gpuMs_ * 1.0e6 / (double)d.slotPx[old];
-                double &m = stats_.nsPerPx[k];
-                m = m < 0.0 ? ns : 0.75 * m + 0.25 * ns;
+                d.learnMs[k] += gpuMs_;
+                d.learnPx[k] += d.slotPx[old];
+                if (d.learnPx[k] >= kLearnPx) {
+                    learn(stats_.nsPerPx[k], d.learnMs[k], d.learnPx[k]);
+                    d.learnMs[k] = 0.0;
+                    d.learnPx[k] = 0;
+                }
             }
             stats_.netUnits += d.slotUnits[old];
-            /* network steps alone: a layer's cost a source texel. A frame's timestamps take in the
-             * end of the game's work before RTE's too, which swamps a small step (a console log:
-             * 13-20 ns from steps of millions of texels, up to 1900 from steps of a few thousand):
-             * learnt from steps of kNetLearnUnits and more, weighted by their size */
-            if (!a && d.slotUnits[old] >= kNetLearnUnits) {
-                const double ns = gpuMs_ * 1.0e6 / (double)d.slotUnits[old];
-                const double w = 0.25 * (double)d.slotUnits[old] / (4.0 * kNetLearnUnits);
-                double &m = stats_.nsPerNetUnit;
-                m = m < 0.0 ? ns : m + (ns - m) * (w < 0.5 ? w : 0.5);
+            if (!a && d.slotUnits[old]) {   /* network steps alone: a layer's cost a source texel */
+                d.learnNetMs += gpuMs_;
+                d.learnUnits += d.slotUnits[old];
+                if (d.learnUnits >= kLearnUnits) {
+                    learn(stats_.nsPerNetUnit, d.learnNetMs, d.learnUnits);
+                    d.learnNetMs = 0.0;
+                    d.learnUnits = 0;
+                }
             }
         }
         d.slotUsed[old] = false;        /* (its next frame resets it before writing) */

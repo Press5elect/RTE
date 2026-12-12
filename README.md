@@ -194,10 +194,17 @@ records only the image's passes. `netOpen` begins a network without recording an
 `netWork` then records the first layer in bands too, from the source, like the last (a console log,
 2026-12-12: a frame of 54 ms of RTE's GPU time when the first 1024 x 1024 networks began, their
 first layers recorded whole). The backend test runs a network in 34 layers of bands and gets the
-same bytes as in one recording. The cost a layer texel is learnt only from frames that stepped
-networks of 256 Ki layer texels or more, weighted by their size: a frame's timestamps also take in
-the end of the game's work before RTE's, which made small steps read up to 1900 ns where large
-ones read 13 to 20 (a console log, 2026-12-12).
+same bytes as in one recording.
+
+The costs (`nsPerPx` by filter, `nsPerNetUnit`) are learnt from sums: the GPU time and texels of
+the frames that used one filter alone, or only stepped networks, added up until they hold
+`Backend::kLearnPx` or `kLearnUnits` (1 Mi texels each), then a quarter of the way from the old
+cost to theirs. A frame's timestamps take in more than RTE's work, which swamps a small step
+(console logs, 2026-12-12: an Esr layer read 13 to 20 ns a texel in steps of millions of texels
+and up to 1900 in steps of a few thousand; the edge filter read 0.2 to 38 ns frame by frame), and
+with every layer in bands no single frame was large enough to learn from (the layer's cost stayed
+unlearnt, at the 25 ns guess, for a whole run). The backend test learns both from sums of small
+frames.
 
 ### Spreading the networks over frames (`Config::spread`)
 

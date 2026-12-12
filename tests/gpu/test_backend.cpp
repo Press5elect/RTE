@@ -776,7 +776,9 @@ void scenario(rte::Algo algo, unsigned factor, bool f16 = false, bool spread = f
                gs.nsPerPx[(unsigned)algo]);
         RT_EQ(gs.jobs, (uint64_t)images);
         RT_CHECK(gs.px > 0 && gs.msSum > 0.0 && gs.msMax <= gs.msSum);
-        RT_CHECK(gs.nsPerPx[(unsigned)algo] > 0.0);
+        if (gs.px < rte::vk::Backend::kLearnPx) {
+            RT_CHECK(gs.nsPerPx[(unsigned)algo] < 0.0);    /* learnt only from sums of kLearnPx texels */
+        }
         RT_EQ(be->gpuStats(false).frames, 0u);
     }
 
@@ -1112,7 +1114,36 @@ void esr_steps()
                (unsigned long long)gs.netUnits, gs.nsPerNetUnit);
         RT_EQ(gs.netUnits, (uint64_t)t.w * t.h * (33 + 33 + 4) + bandUnits);
         /* learnt only from steps of 256 Ki layer texels and more (5 layers here) */
-        RT_CHECK((gs.nsPerNetUnit > 0.0) == ((uint64_t)t.w * t.h * 5 >= 256u * 1024u));
+        RT_CHECK(gs.netUnits < rte::vk::Backend::kLearnUnits && gs.nsPerNetUnit < 0.0);
+        /* learnt from the sum of many small frames: whole networks of 24 x 20, 16320 layer texels
+         * a frame (with the bands' above, kLearnUnits in about 61) */
+        std::vector<uint32_t> nets;
+        double before = -1.0;
+        for (unsigned k = 0; k < 70; k++) {
+            frame([&](VkCommandBuffer cb) {
+                const uint32_t q = be->netOpen(src, job.wrap);
+                RT_CHECK(q != 0);
+                RT_EQ(be->netWork(cb, q, 1u << 30, &src), 0u);
+                nets.push_back(q);
+            });
+            if (k == 40) {
+                for (int i = 0; i < 8; i++) {
+                    be->finishFrame(VK_NULL_HANDLE);
+                }
+                before = be->gpuStats(false).nsPerNetUnit;
+            }
+        }
+        for (int i = 0; i < 8; i++) {
+            be->finishFrame(VK_NULL_HANDLE);
+        }
+        const double after = be->gpuStats(false).nsPerNetUnit;
+        printf("test_backend: esr's cost from sums of small steps: not learnt after 41 frames (%.1f), learnt "
+               "after 70: %.1f ns a layer and source texel\n", before, after);
+        RT_CHECK(before < 0.0 && after > 0.0);
+        for (uint32_t q : nets) {
+            be->netCancel(q);
+        }
+        idle();
     }
     be.reset();
     free_tex(t);
@@ -1256,6 +1287,32 @@ void parts()
     job.plan.algo = rte::Algo::Esr;     /* not a one-pass filter: whole */
     RT_EQ(be->partOpen(job, src), 0u);
     idle();
+    /* the edge filter's cost learnt from the sum of its frames: 23040 texels each, kLearnPx in 46 */
+    if (be->caps().timestampBits) {
+        job.plan.algo = rte::Algo::EdgeLanczos2;
+        job.plan.levels = 3;
+        job.plan.bytes = 4ull * job.plan.w * job.plan.h * 4 / 3;
+        double before = -1.0;
+        for (unsigned k = 0; k < 50; k++) {
+            job.entry = k & 7u;
+            be->evict(job.entry);
+            frame([&](VkCommandBuffer cb) { RT_CHECK(be->make(cb, job, src)); });
+            if (k == 40) {
+                for (int i = 0; i < 8; i++) {
+                    be->finishFrame(VK_NULL_HANDLE);
+                }
+                before = be->gpuStats(false).nsPerPx[0];
+            }
+        }
+        for (int i = 0; i < 8; i++) {
+            be->finishFrame(VK_NULL_HANDLE);
+        }
+        const double after = be->gpuStats(false).nsPerPx[0];
+        printf("test_backend: the edge filter's cost from sums of frames: learnt after 41 frames: %s; after 50: "
+               "%.2f ns a texel\n", before > 0.0 ? "yes" : "no", after);
+        RT_CHECK(after > 0.0);
+        idle();
+    }
     be.reset();
     free_tex(t);
 }

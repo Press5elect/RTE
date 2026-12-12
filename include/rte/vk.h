@@ -226,6 +226,9 @@ public:
                                                with network steps alone; < 0 not learnt yet */
     };
     GpuStats gpuStats(bool reset);
+    /* The work a cost is learnt from: the sums of measured frames' time and texels, once they hold
+     * this many (a filter's level-0 texels; a network's layer texels) */
+    static constexpr std::uint64_t kLearnPx = 1024u * 1024u, kLearnUnits = 1024u * 1024u;
     std::uint64_t bytesHeld() const { return held_; }
 
     struct Impl;
