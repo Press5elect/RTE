@@ -98,6 +98,15 @@ struct Backend::Impl {
     VkBuffer esrBuf = VK_NULL_HANDLE;
     VkDeviceMemory esrMem = VK_NULL_HANDLE;
     bool esrUploaded = false;
+    /* Real-ESRGAN networks in steps (netBegin): their activations, kept between frames */
+    struct EsrNet {
+        VkBuffer acts = VK_NULL_HANDLE;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        std::uint32_t w = 0, h = 0;
+        unsigned wrap = 0;
+        std::uint32_t done = 0;         /* layers recorded: 0 a free slot, kEsrBody + 1 the body's last */
+    };
+    std::vector<EsrNet> nets;
     /* the frame's state */
     bool began = false;
     std::uint64_t frame = 0;
@@ -106,6 +115,7 @@ struct Backend::Impl {
     std::uint32_t slotJobs[kRing] = {};
     std::uint64_t slotPx[kRing] = {};
     std::uint32_t slotAlgos[kRing] = {};
+    std::uint64_t slotUnits[kRing] = {};    /* network layers recorded, in source texels (netStep) */
     std::uint64_t tsMask = ~0ull;
 
     void log(const char *fmt, ...) const
@@ -315,6 +325,87 @@ struct Backend::Impl {
     {
         VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, sa, da };
         f.vkCmdPipelineBarrier(cb, ss, ds, 0, 1, &b, 0, nullptr, 0, nullptr);
+    }
+
+    /* the frame's first work: its start timestamp, and every earlier write (the game's uploads and
+     * draws into its textures) before RTE reads */
+    void beginWork(VkCommandBuffer cb)
+    {
+        if (began) {
+            return;
+        }
+        began = true;
+        if (queries) {
+            const std::uint32_t slot = (std::uint32_t)(frame % kRing);
+            f.vkCmdResetQueryPool(cb, queries, 2 * slot, 2);
+            f.vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 2 * slot);
+        }
+        memBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+    }
+
+    /* Real-ESRGAN's weights, once: by the first command buffer that uses them (a later frame's
+     * first barrier orders its reads after this write) */
+    void uploadEsr(VkCommandBuffer cb)
+    {
+        if (esrUploaded) {
+            return;
+        }
+        const std::vector<std::uint32_t> &w = esr_words();
+        const VkDeviceSize total = w.size() * 4, chunk = 65536;
+        for (VkDeviceSize o = 0; o < total; o += chunk) {
+            const VkDeviceSize nb = total - o < chunk ? total - o : chunk;
+            cmdUpdateBuffer(cb, esrBuf, o, nb, reinterpret_cast<const char *>(w.data()) + o);
+        }
+        memBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        esrUploaded = true;
+    }
+
+    /* the activations of a w x h source: two planes of 32 half pairs a texel */
+    bool esrActs(std::uint32_t w, std::uint32_t h, VkBuffer *b, VkDeviceMemory *m) const
+    {
+        VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bi.size = (VkDeviceSize)w * h * 32 * 4 * 2;
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        *b = VK_NULL_HANDLE;
+        *m = VK_NULL_HANDLE;
+        if (f.vkCreateBuffer(host.device, &bi, nullptr, b) != VK_SUCCESS) {
+            *b = VK_NULL_HANDLE;
+            return false;
+        }
+        VkMemoryRequirements r;
+        f.vkGetBufferMemoryRequirements(host.device, *b, &r);
+        *m = alloc(r);
+        if (!*m || f.vkBindBufferMemory(host.device, *b, *m, 0) != VK_SUCCESS) {
+            destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, *b, *m, VK_NULL_HANDLE });
+            *b = VK_NULL_HANDLE;
+            *m = VK_NULL_HANDLE;
+            return false;
+        }
+        return true;
+    }
+
+    /* layers [from, to) of the network (0 the first, 1..32 the body), each after the one before
+     * (and the first after whatever wrote the activations before) */
+    void esrLayers(VkCommandBuffer cb, VkDescriptorSet first, VkDescriptorSet body, std::uint32_t w, std::uint32_t h,
+                   unsigned wrap, std::uint32_t from, std::uint32_t to)
+    {
+        const VkAccessFlags rw = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        ShaderPush np{ w, h, kEsrScale, wrap & 3u, w, h, 0, 0.0f };
+        for (std::uint32_t k = from; k < to; k++) {
+            memBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, rw);
+            if (k == 0) {
+                np.mode = 0;            /* -> plane 0 */
+                dispatch(cb, ShaderId::EsrFirst, first, np);
+            } else {
+                np.mode = k | ((k + 1) & 1u) << 16 | (k & 1u) << 17;
+                dispatch(cb, ShaderId::Esr, body, np);
+            }
+        }
+        slotUnits[frame % kRing] += (std::uint64_t)w * h * (to - from);
     }
 };
 
@@ -627,6 +718,9 @@ Backend::~Backend()
     }
     d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, d.fsrBuf, d.fsrMem, VK_NULL_HANDLE });
     d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, d.esrBuf, d.esrMem, VK_NULL_HANDLE });
+    for (const Impl::EsrNet &q : d.nets) {
+        d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, q.acts, q.mem, VK_NULL_HANDLE });
+    }
     for (unsigned i = 0; i < (unsigned)ShaderId::Count; i++) {
         if (d.pipe[i]) {
             d.f.vkDestroyPipeline(dev, d.pipe[i], nullptr);
@@ -703,12 +797,21 @@ const EntryImage *Backend::entry(std::uint32_t e) const
     return e < d_->entries.size() && d_->entries[e].image ? &d_->entries[e] : nullptr;
 }
 
-bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
+bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::uint32_t net)
 {
     Impl &d = *d_;
     const Plan &p = job.plan;
     if (!cb || !src.image || !src.view || !src.w || !src.h || !canMake(job, src.format)) {
         return false;
+    }
+    if (net) {                          /* a network netStep finished, for this source */
+        if (p.algo != Algo::Esr || net > d.nets.size()) {
+            return false;
+        }
+        const Impl::EsrNet &q = d.nets[net - 1];
+        if (q.done != kEsrBody + 1 || q.w != src.w || q.h != src.h || q.wrap != (job.wrap & 3u)) {
+            return false;
+        }
     }
     evict(job.entry);                   /* (the scheduler evicted it first; a stale one goes) */
     const unsigned kind = bc_kind(p.fmt);
@@ -716,7 +819,7 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
      * it; 6x: every level, none of the game's (rte/scaler.h) */
     const std::uint32_t n = p.levels, s = plan_exact(p) ? p.shift : n, game = n > s ? n - s : 0;
     const VkFormat fmt = vk_format(p.fmt);
-    const ShaderId net = caps_.fsrcnn16 ? ShaderId::Fsrcnn16 : ShaderId::Fsrcnn;  /* FSRCNN's network pass */
+    const ShaderId fsrNet = caps_.fsrcnn16 ? ShaderId::Fsrcnn16 : ShaderId::Fsrcnn;  /* FSRCNN's network pass */
 
     /* step 1: every object */
     Made m;
@@ -751,23 +854,18 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
     VkImage esrImg = VK_NULL_HANDLE;
     VkImageView esrView = VK_NULL_HANDLE;
     VkDescriptorSet esrSet[3] = {};
+    VkBuffer acts = VK_NULL_HANDLE;
+    VkDeviceMemory actsMem = VK_NULL_HANDLE;
     if (ok && p.algo == Algo::Esr) {
-        VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-        bi.size = (VkDeviceSize)src.w * src.h * 32 * 4 * 2;
-        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-        VkBuffer acts = VK_NULL_HANDLE;
         VkDeviceMemory mm = VK_NULL_HANDLE;
-        ok = d.f.vkCreateBuffer(d.host.device, &bi, nullptr, &acts) == VK_SUCCESS;
-        if (ok) {
-            VkMemoryRequirements r;
-            d.f.vkGetBufferMemoryRequirements(d.host.device, acts, &r);
-            mm = d.alloc(r);
-            ok = mm && d.f.vkBindBufferMemory(d.host.device, acts, mm, 0) == VK_SUCCESS;
+        if (net) {                      /* (retired once recorded, below) */
+            acts = d.nets[net - 1].acts;
+            actsMem = d.nets[net - 1].mem;
         } else {
-            acts = VK_NULL_HANDLE;
-        }
-        if (acts || mm) {
-            keep(VK_NULL_HANDLE, VK_NULL_HANDLE, acts, mm);
+            ok = d.esrActs(src.w, src.h, &acts, &mm);
+            if (ok) {
+                keep(VK_NULL_HANDLE, VK_NULL_HANDLE, acts, mm);
+            }
         }
         if (ok) {
             ok = d.image(VK_FORMAT_R16G16B16A16_SFLOAT, src.w * kEsrScale, src.h * kEsrScale, 1,
@@ -777,7 +875,7 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
             }
         }
         const ShaderId ids[3] = { ShaderId::EsrFirst, ShaderId::Esr, ShaderId::EsrLast };
-        for (int k = 0; ok && k < 3; k++) {
+        for (int k = net ? 2 : 0; ok && k < 3; k++) {
             ok = (esrSet[k] = d.set(ids[k])) != VK_NULL_HANDLE;
             if (ok) {
                 d.write(esrSet[k], ids[k], src.view, src.layout, k == 2 ? esrView : VK_NULL_HANDLE, VK_NULL_HANDLE,
@@ -825,11 +923,11 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
                              &st.y[k], &mm, &st.yv[k]);
                 if (ok) {
                     keep(st.yv[k], st.y[k], VK_NULL_HANDLE, mm);
-                    ok = (st.n[k] = d.set(net)) != VK_NULL_HANDLE;
+                    ok = (st.n[k] = d.set(fsrNet)) != VK_NULL_HANDLE;
                 }
                 if (ok) {
                     st.np[k] = ShaderPush{ iw, ih, mk, job.wrap & 3u, ow, oh, k ? 1u : 0u, 0.0f };
-                    d.write(st.n[k], net, k ? st.yv[k - 1] : src.view, k ? kGen : src.layout, st.yv[k],
+                    d.write(st.n[k], fsrNet, k ? st.yv[k - 1] : src.view, k ? kGen : src.layout, st.yv[k],
                             VK_NULL_HANDLE, d.fsrBuf, 0, VK_WHOLE_SIZE);
                 }
                 iw = ow;
@@ -909,17 +1007,7 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
     }
 
     /* step 2: the recording */
-    if (!d.began) {
-        d.began = true;
-        if (d.queries) {
-            const std::uint32_t slot = (std::uint32_t)(d.frame % kRing);
-            d.f.vkCmdResetQueryPool(cb, d.queries, 2 * slot, 2);
-            d.f.vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, d.queries, 2 * slot);
-        }
-        /* every earlier write (the game's uploads and draws into its textures) before RTE reads */
-        d.memBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, kCS | kXfer,
-                     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
-    }
+    d.beginWork(cb);
     if (p.algo == Algo::Fsrcnn && !d.fsrUploaded) {
         /* the weights, once: by the first command buffer that uses them (a later one's frame barrier
          * above orders its reads after this write) */
@@ -931,29 +1019,15 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
         d.memBarrier(cb, kXfer, VK_ACCESS_TRANSFER_WRITE_BIT, kCS, VK_ACCESS_SHADER_READ_BIT);
         d.fsrUploaded = true;
     }
-    if (p.algo == Algo::Esr && !d.esrUploaded) {
-        const std::vector<std::uint32_t> &w = esr_words();
-        const VkDeviceSize total = w.size() * 4, chunk = 65536;
-        for (VkDeviceSize o = 0; o < total; o += chunk) {
-            const VkDeviceSize nb = total - o < chunk ? total - o : chunk;
-            d.cmdUpdateBuffer(cb, d.esrBuf, o, nb, reinterpret_cast<const char *>(w.data()) + o);
-        }
-        d.memBarrier(cb, kXfer, VK_ACCESS_TRANSFER_WRITE_BIT, kCS, VK_ACCESS_SHADER_READ_BIT);
-        d.esrUploaded = true;
-    }
     if (p.algo == Algo::Esr) {          /* the network: 34 layers, each after the one before */
+        d.uploadEsr(cb);
         d.barrier(cb, esrImg, kAll, VK_IMAGE_LAYOUT_UNDEFINED, kGen, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, kCS,
                   VK_ACCESS_SHADER_WRITE_BIT);
-        ShaderPush np{ src.w, src.h, kEsrScale, job.wrap & 3u, src.w, src.h, 0, 0.0f };
-        d.dispatch(cb, ShaderId::EsrFirst, esrSet[0], np);     /* -> plane 0 */
-        const VkAccessFlags rw = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-        for (std::uint32_t k = 1; k <= kEsrBody; k++) {
-            d.memBarrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS, rw);
-            np.mode = k | ((k + 1) & 1u) << 16 | (k & 1u) << 17;
-            d.dispatch(cb, ShaderId::Esr, esrSet[1], np);
+        if (!net) {
+            d.esrLayers(cb, esrSet[0], esrSet[1], src.w, src.h, job.wrap, 0, kEsrBody + 1);
         }
-        d.memBarrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS, rw);
-        np.mode = 0;                    /* (layer 32 wrote plane 0) */
+        d.memBarrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        const ShaderPush np{ src.w, src.h, kEsrScale, job.wrap & 3u, src.w, src.h, 0, 0.0f };  /* (plane 0) */
         d.dispatch(cb, ShaderId::EsrLast, esrSet[2], np);
         d.barrier(cb, esrImg, kAll, kGen, kGen, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS, VK_ACCESS_SHADER_READ_BIT);
     }
@@ -976,7 +1050,7 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
             for (std::uint32_t k = 0; k < st.nets; k++) {
                 d.barrier(cb, st.y[k], kAll, VK_IMAGE_LAYOUT_UNDEFINED, kGen, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, kCS,
                           VK_ACCESS_SHADER_WRITE_BIT);
-                d.dispatch(cb, net, st.n[k], st.np[k]);
+                d.dispatch(cb, fsrNet, st.n[k], st.np[k]);
                 d.barrier(cb, st.y[k], kAll, kGen, kGen, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS, VK_ACCESS_SHADER_READ_BIT);
             }
             d.dispatch(cb, filt, st.a, st.push);
@@ -1049,6 +1123,10 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
     for (const Retired &r : m.temp) {
         d.retire(r);
     }
+    if (net) {                          /* the network's activations, used up */
+        d.retire(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, acts, actsMem, VK_NULL_HANDLE });
+        d.nets[net - 1] = Impl::EsrNet{};
+    }
     EntryImage &e = d.entries[job.entry];
     e.image = m.image;
     e.view = m.view;
@@ -1066,6 +1144,73 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
         d.slotAlgos[slot] |= 1u << ((unsigned)p.algo & 7u);
     }
     return true;
+}
+
+std::uint32_t Backend::netBegin(VkCommandBuffer cb, const Source &src, unsigned wrap)
+{
+    Impl &d = *d_;
+    if (!cb || !caps_.esr || !src.view || !src.w || !src.h || (std::uint64_t)src.w * src.h > kEsrMaxTexels) {
+        return 0;
+    }
+    std::uint32_t id = 0;
+    while (id < d.nets.size() && d.nets[id].done) {
+        id++;
+    }
+    if (id == d.nets.size()) {
+        d.nets.emplace_back();
+    }
+    Impl::EsrNet q;
+    if (!d.esrActs(src.w, src.h, &q.acts, &q.mem)) {
+        return 0;
+    }
+    const VkDescriptorSet s = d.set(ShaderId::EsrFirst);
+    if (!s) {
+        d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, q.acts, q.mem, VK_NULL_HANDLE });
+        return 0;
+    }
+    d.write(s, ShaderId::EsrFirst, src.view, src.layout, VK_NULL_HANDLE, VK_NULL_HANDLE, d.esrBuf, 0, VK_WHOLE_SIZE,
+            q.acts);
+    q.w = src.w;
+    q.h = src.h;
+    q.wrap = wrap & 3u;
+    d.beginWork(cb);
+    d.uploadEsr(cb);
+    d.esrLayers(cb, s, VK_NULL_HANDLE, q.w, q.h, q.wrap, 0, 1);
+    q.done = 1;
+    d.nets[id] = q;
+    return id + 1;
+}
+
+std::uint32_t Backend::netStep(VkCommandBuffer cb, std::uint32_t net, std::uint32_t layers)
+{
+    Impl &d = *d_;
+    if (!net || net > d.nets.size() || !d.nets[net - 1].done) {
+        return 0;
+    }
+    Impl::EsrNet &q = d.nets[net - 1];
+    const std::uint32_t end = kEsrBody + 1, to = layers < end - q.done ? q.done + layers : end;
+    if (cb && to > q.done) {
+        const VkDescriptorSet s = d.set(ShaderId::Esr);
+        if (s) {
+            d.write(s, ShaderId::Esr, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE, VK_NULL_HANDLE,
+                    d.esrBuf, 0, VK_WHOLE_SIZE, q.acts);
+            d.beginWork(cb);
+            d.esrLayers(cb, VK_NULL_HANDLE, s, q.w, q.h, q.wrap, q.done, to);
+            q.done = to;
+        }
+    }
+    return end - q.done;
+}
+
+void Backend::netCancel(std::uint32_t net)
+{
+    Impl &d = *d_;
+    if (!net || net > d.nets.size() || !d.nets[net - 1].done) {
+        return;
+    }
+    Impl::EsrNet &q = d.nets[net - 1];
+    d.retire(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, q.acts, q.mem, VK_NULL_HANDLE });
+    q = Impl::EsrNet{};
 }
 
 void Backend::finishFrame(VkCommandBuffer cb)
@@ -1101,12 +1246,19 @@ void Backend::finishFrame(VkCommandBuffer cb)
                 double &m = stats_.nsPerPx[k];
                 m = m < 0.0 ? ns : 0.75 * m + 0.25 * ns;
             }
+            stats_.netUnits += d.slotUnits[old];
+            if (!a && d.slotUnits[old]) {   /* network steps alone: a layer's cost a source texel */
+                const double ns = gpuMs_ * 1.0e6 / (double)d.slotUnits[old];
+                double &m = stats_.nsPerNetUnit;
+                m = m < 0.0 ? ns : 0.75 * m + 0.25 * ns;
+            }
         }
         d.slotUsed[old] = false;        /* (its next frame resets it before writing) */
     }
     d.slotJobs[old] = 0;                /* the ring slot this frame starts on */
     d.slotPx[old] = 0;
     d.slotAlgos[old] = 0;
+    d.slotUnits[old] = 0;
 }
 
 Backend::GpuStats Backend::gpuStats(bool reset)
@@ -1115,7 +1267,7 @@ Backend::GpuStats Backend::gpuStats(bool reset)
     if (reset) {
         stats_.frames = 0;
         stats_.msSum = stats_.msMax = 0.0;
-        stats_.jobs = stats_.px = 0;    /* (the costs a texel stay learnt) */
+        stats_.jobs = stats_.px = stats_.netUnits = 0;  /* (the costs a texel stay learnt) */
     }
     return s;
 }

@@ -43,6 +43,45 @@ PFN_vkVoidFunction c_proc(void *user, const char *name)
     return v->host.device_proc(v->host.user, name);
 }
 
+rte::vk::Source to_source(const RteVkSource *s)
+{
+    rte::vk::Source src;
+    src.image = s->image;
+    src.view = s->view;
+    src.format = s->format;
+    src.w = s->w;
+    src.h = s->h;
+    src.levels = s->levels;
+    src.layout = s->layout;
+    return src;
+}
+
+bool make(RteVk *v, VkCommandBuffer cb, const RteJob *j, const RteVkSource *s, uint32_t net)
+{
+    if (!v || !j || !s || j->plan.fmt > RTE_FMT_BC3 || j->plan.algo > RTE_ALGO_ESR) {
+        return false;
+    }
+    rte::Job job;
+    job.id = j->id;
+    job.key = j->key;
+    job.entry = j->entry;
+    job.wrap = j->wrap;
+    job.plan.factor = j->plan.factor;
+    job.plan.shift = j->plan.shift;
+    job.plan.w = j->plan.w;
+    job.plan.h = j->plan.h;
+    job.plan.levels = j->plan.levels;
+    job.plan.bytes = j->plan.bytes;
+    job.plan.fmt = static_cast<rte::Format>(j->plan.fmt);
+    job.plan.algo = static_cast<rte::Algo>(j->plan.algo);
+    try {
+        return v->b->make(cb, job, to_source(s), net);
+    } catch (...) {
+        return false;
+    }
+}
+
+
 } // namespace
 
 extern "C" {
@@ -96,36 +135,38 @@ void rte_vk_log_caps(const RteVk *v)
     v->b->logCaps();
 }
 
+
 bool rte_vk_make(RteVk *v, VkCommandBuffer cb, const RteJob *j, const RteVkSource *s)
 {
-    if (!j || !s || j->plan.fmt > RTE_FMT_BC3 || j->plan.algo > RTE_ALGO_ESR) {
-        return false;
+    return make(v, cb, j, s, 0);
+}
+
+bool rte_vk_make_net(RteVk *v, VkCommandBuffer cb, const RteJob *j, const RteVkSource *s, uint32_t net)
+{
+    return net && make(v, cb, j, s, net);
+}
+
+uint32_t rte_vk_net_begin(RteVk *v, VkCommandBuffer cb, const RteVkSource *s, unsigned wrap)
+{
+    if (!v || !s) {
+        return 0;
     }
-    rte::Job job;
-    job.id = j->id;
-    job.key = j->key;
-    job.entry = j->entry;
-    job.wrap = j->wrap;
-    job.plan.factor = j->plan.factor;
-    job.plan.shift = j->plan.shift;
-    job.plan.w = j->plan.w;
-    job.plan.h = j->plan.h;
-    job.plan.levels = j->plan.levels;
-    job.plan.bytes = j->plan.bytes;
-    job.plan.fmt = static_cast<rte::Format>(j->plan.fmt);
-    job.plan.algo = static_cast<rte::Algo>(j->plan.algo);
-    rte::vk::Source src;
-    src.image = s->image;
-    src.view = s->view;
-    src.format = s->format;
-    src.w = s->w;
-    src.h = s->h;
-    src.levels = s->levels;
-    src.layout = s->layout;
     try {
-        return v->b->make(cb, job, src);
+        return v->b->netBegin(cb, to_source(s), wrap);
     } catch (...) {
-        return false;
+        return 0;
+    }
+}
+
+uint32_t rte_vk_net_step(RteVk *v, VkCommandBuffer cb, uint32_t net, uint32_t layers)
+{
+    return v ? v->b->netStep(cb, net, layers) : 0;
+}
+
+void rte_vk_net_cancel(RteVk *v, uint32_t net)
+{
+    if (v) {
+        v->b->netCancel(net);
     }
 }
 
@@ -173,6 +214,8 @@ void rte_vk_gpu_stats(RteVk *v, RteVkGpuStats *out, int reset)
     for (int i = 0; i < 8; i++) {
         out->ns_per_px[i] = s.nsPerPx[i];
     }
+    out->net_units = s.netUnits;
+    out->ns_per_net_unit = s.nsPerNetUnit;
 }
 
 } // extern "C"

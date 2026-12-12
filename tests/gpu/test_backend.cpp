@@ -34,6 +34,7 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -955,6 +956,101 @@ void eviction()
     }
 }
 
+/* Esr in steps (netBegin, netStep, make with the network): the same image as in one recording,
+ * byte for byte; a network used up once made; a cancelled one let go; the cost of a layer learnt
+ * from the frames that only stepped */
+void esr_steps()
+{
+    Tex t{ rte::Format::RGBA8, 24, 20, 1, 0, {}, {} };
+    make_tex(t, 0);
+    rte::vk::Host h;
+    h.getInstanceProcAddr = vkGetInstanceProcAddr;
+    h.instance = E.inst;
+    h.physicalDevice = E.phys;
+    h.device = E.dev;
+    h.queueFamily = E.family;
+    h.deviceProc = device_proc;
+    h.retire = retire;
+    std::string why;
+    auto be = rte::vk::Backend::create(h, 4, 1.0f, &why);
+    RT_CHECK(be != nullptr);
+    if (!be || !be->caps().esr) {
+        printf("test_backend: esr in steps skipped: %s\n", be ? "no Caps::esr" : why.c_str());
+        free_tex(t);
+        return;
+    }
+    const rte::vk::Source src{ t.img, t.view, VK_FORMAT_R8G8B8A8_UNORM, t.w, t.h, 1,
+                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    rte::Job job;
+    job.wrap = 3;
+    job.plan.factor = 4;
+    job.plan.shift = 2;
+    job.plan.w = t.w * 4;
+    job.plan.h = t.h * 4;
+    job.plan.levels = 3;
+    job.plan.bytes = 4ull * job.plan.w * job.plan.h * 4 / 3;
+    job.plan.fmt = rte::Format::RGBA8;
+    job.plan.algo = rte::Algo::Esr;
+    const auto frame = [&](const std::function<void(VkCommandBuffer)> &work) {
+        VkCommandBuffer cb = frame_begin();
+        work(cb);
+        be->finishFrame(cb);
+        frame_submit();
+    };
+    frame([&](VkCommandBuffer cb) {     /* entry 0: in one recording */
+        job.entry = 0;
+        RT_CHECK(be->make(cb, job, src));
+    });
+    uint32_t net = 0, left = 0, steps = 0;
+    frame([&](VkCommandBuffer cb) { net = be->netBegin(cb, src, job.wrap); });
+    RT_CHECK(net != 0);
+    job.entry = 1;
+    frame([&](VkCommandBuffer cb) { RT_CHECK(!be->make(cb, job, src, net)); });    /* not finished yet */
+    do {
+        frame([&](VkCommandBuffer cb) { left = be->netStep(cb, net, 5); });
+        steps++;
+    } while (left && steps < 20);
+    RT_EQ(steps, 7u);                   /* 32 layers, 5 a frame */
+    frame([&](VkCommandBuffer cb) {     /* entry 1: from the network */
+        RT_CHECK(be->make(cb, job, src, net));
+        job.entry = 2;
+        RT_CHECK(!be->make(cb, job, src, net));      /* used up */
+    });
+    uint32_t net2 = 0;
+    frame([&](VkCommandBuffer cb) {
+        net2 = be->netBegin(cb, src, job.wrap);
+        RT_EQ(be->netStep(cb, net2, 3), 29u);
+    });
+    be->netCancel(net2);
+    RT_EQ(be->netStep(VK_NULL_HANDLE, net2, 1), 0u);
+    idle();
+    const rte::vk::EntryImage *a = be->entry(0), *b = be->entry(1);
+    RT_CHECK(a && b && !be->entry(2));
+    if (a && b) {
+        const auto ba = read_back(*a, job.plan.w, job.plan.h, 1), bb = read_back(*b, job.plan.w, job.plan.h, 1);
+        RT_CHECK(ba[0] == bb[0]);
+        std::vector<uint8_t> ref((size_t)job.plan.w * job.plan.h * 4);
+        rte::esr(t.rgba[0].data(), t.w, t.h, 4, job.wrap, ref.data());
+        Diff d;
+        d.addPremul(bb[0].data(), ref.data(), ref.size());
+        printf("test_backend: esr in %u steps: the same bytes as in one recording: %s; against the reference: "
+               "largest %d (colour times alpha)\n", steps, ba[0] == bb[0] ? "yes" : "no", d.worst);
+        RT_CHECK(d.worst <= kEsrTol);
+    }
+    if (be->caps().timestampBits) {
+        for (int k = 0; k < 8; k++) {
+            be->finishFrame(VK_NULL_HANDLE);
+        }
+        const rte::vk::Backend::GpuStats gs = be->gpuStats(true);
+        printf("test_backend: esr in steps: %llu layer texels, %.1f ns a layer and source texel\n",
+               (unsigned long long)gs.netUnits, gs.nsPerNetUnit);
+        RT_EQ(gs.netUnits, (uint64_t)t.w * t.h * (33 + 33 + 4));
+        RT_CHECK(gs.nsPerNetUnit > 0.0);
+    }
+    be.reset();
+    free_tex(t);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -975,6 +1071,7 @@ int main(int argc, char **argv)
         printf("test_backend: fsrcnn16 skipped: no shaderFloat16 on this device\n");
     }
     eviction();
+    esr_steps();
     /* what RTE asked for: nothing that submits, waits or makes the emulator's objects */
     static const char *const forbidden[] = { "vkQueueSubmit", "vkQueueSubmit2", "vkQueueSubmit2KHR", "vkQueueWaitIdle",
                                              "vkDeviceWaitIdle", "vkWaitForFences", "vkCreateFence", "vkResetFences",

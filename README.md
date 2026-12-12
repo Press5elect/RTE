@@ -173,6 +173,16 @@ comes back up to 4 in 255 off. The device needs `R16G16B16A16_SFLOAT` storage im
 shared memory (`Caps::esr`). Sources over 512 x 512 texels are refused (their activations would
 take 64 MiB). It has not been run on a console.
 
+The network is too heavy for one frame, so it can be spread over several: `netBegin`
+(`rte_vk_net_begin`) records its first layer and keeps its activations, `netStep` records up to a
+given number of its 32 body layers in a frame and says how many are left, and once none are,
+`make` with the network (`rte_vk_make_net`) records the last layer and the image; `netCancel`
+lets a network go. The texture may change between frames, so the application checks it is the
+same before the last call or cancels. `gpuStats()` learns one layer's GPU time per source texel
+(`nsPerNetUnit`) from the frames that only stepped networks, so the application can choose how
+many layers fit its budget. The backend test makes an image in 7 frames of 5 layers and gets the
+same bytes as in one recording.
+
 ### The Vulkan backend
 
 `rte_vk` is a separate static library, built when Vulkan headers are found
@@ -235,8 +245,8 @@ FSRCNN ran on the console in OGBox test builds GP and IL (IL: 6x, 220 images, no
 area loaded fell from 9 to 1 and the longest from 61.5 to 38.7 ms, so OGBox makes Half its default.
 OGBox's test build IN spread FSRCNN's work over frames (an edge-filtered image first, FSRCNN's
 later in its place, within a GPU-time budget learnt from `gpuStats()`): no refresh was skipped after
-the game's first 2 s, against 33 with every image made at once. Coming next: Real-ESRGAN's layers
-spread over frames the same way (it is too heavy for one frame), then a console run.
+the game's first 2 s, against 33 with every image made at once. Real-ESRGAN can be spread over frames
+too (above); coming next is OGBox using it, and a console run.
 
 ## Building and testing
 

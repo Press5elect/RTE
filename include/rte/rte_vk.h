@@ -67,6 +67,14 @@ void rte_vk_log_caps(const RteVk *v);
 
 /* Record job's image into cb (outside any render pass): false, nothing recorded, when it cannot */
 bool rte_vk_make(RteVk *v, VkCommandBuffer cb, const RteJob *job, const RteVkSource *src);
+/* Real-ESRGAN (RTE_ALGO_ESR) spread over frames (rte/vk.h Backend::netBegin): begin records its
+ * first layer (0: it cannot), step up to `layers` more and returns how many are left; once none
+ * are, rte_vk_make_net makes the job's image from it (the same source and wrap) and uses it up;
+ * cancel lets it go */
+uint32_t rte_vk_net_begin(RteVk *v, VkCommandBuffer cb, const RteVkSource *src, unsigned wrap);
+uint32_t rte_vk_net_step(RteVk *v, VkCommandBuffer cb, uint32_t net, uint32_t layers);
+void rte_vk_net_cancel(RteVk *v, uint32_t net);
+bool rte_vk_make_net(RteVk *v, VkCommandBuffer cb, const RteJob *job, const RteVkSource *src, uint32_t net);
 /* The entry's image goes (retired) */
 void rte_vk_evict(RteVk *v, uint32_t entry);
 /* The entry's image, view and shift; false: none. A 6x image (the job's plan.factor 6) has no
@@ -84,6 +92,8 @@ typedef struct RteVkGpuStats {
     double ms_sum, ms_max;
     uint64_t jobs, px;
     double ns_per_px[8];
+    uint64_t net_units;         /* Esr network layers recorded, in source texels */
+    double ns_per_net_unit;     /* one layer's GPU time a source texel; < 0 not learnt yet */
 } RteVkGpuStats;
 void rte_vk_gpu_stats(RteVk *v, RteVkGpuStats *out, int reset);
 

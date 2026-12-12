@@ -163,8 +163,20 @@ public:
 
     /* Whether job could be made from a source of that format (its plan's format and filter) */
     bool canMake(const Job &job, VkFormat sourceFormat) const;
-    /* Record job's image into cb (see the top): false, nothing recorded, when it cannot be made */
-    bool make(VkCommandBuffer cb, const Job &job, const Source &src);
+    /* Record job's image into cb (see the top): false, nothing recorded, when it cannot be made.
+     * net: an Esr network netStep has finished for this source and wrap (0: the whole network in
+     * this recording); used up once made */
+    bool make(VkCommandBuffer cb, const Job &job, const Source &src, std::uint32_t net = 0);
+    /* Esr in steps, for an application that spreads its work over frames: netBegin records the
+     * network's first layer from src (0: Caps::esr false, the source over kEsrMaxTexels, or no
+     * memory) and keeps its activations (256 bytes a source texel) until make or netCancel;
+     * netStep records up to `layers` more of its 32 body layers and returns how many are left
+     * (0: ready for make(job, src, net) with the same source and wrap, which records the last
+     * layer and the image). The texture may change between frames: the application checks that
+     * it is the same before make, or cancels. */
+    std::uint32_t netBegin(VkCommandBuffer cb, const Source &src, unsigned wrap);
+    std::uint32_t netStep(VkCommandBuffer cb, std::uint32_t net, std::uint32_t layers);
+    void netCancel(std::uint32_t net);
     /* The entry's image goes (TextureScheduler's eviction): retired */
     void evict(std::uint32_t entry);
     const EntryImage *entry(std::uint32_t e) const;
@@ -180,6 +192,9 @@ public:
         double msSum = 0.0, msMax = 0.0;
         std::uint64_t jobs = 0, px = 0;     /* their images, and those images' level-0 texels */
         double nsPerPx[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };   /* by Algo; < 0 not learnt yet */
+        std::uint64_t netUnits = 0;         /* Esr network layers recorded, in source texels */
+        double nsPerNetUnit = -1;           /* one layer's GPU time a source texel, learnt from frames
+                                               with network steps alone; < 0 not learnt yet */
     };
     GpuStats gpuStats(bool reset);
     std::uint64_t bytesHeld() const { return held_; }

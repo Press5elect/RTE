@@ -21,7 +21,8 @@
  * an 8 x 8 tile and its 10 x 10 inputs in shared memory. Every weight is read by all 64
  * invocations at once (one scalar load on AMD).
  *
- *   binding 0  the texture (p.srcW x p.srcH, p.wrap): ESR_FIRST's input, ESR_LAST's residual
+ *   binding 0  the texture (p.srcW x p.srcH, p.wrap): ESR_FIRST's input, ESR_LAST's residual (not
+ *              in the body's build)
  *   binding 1  rgba16f, ESR_LAST's output (4 p.srcW x 4 p.srcH)
  *   binding 3  the weights (read)
  *   binding 4  the activations
@@ -31,7 +32,9 @@
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 8, local_size_y = 8) in;
 #include "rte_common.glsl"
-layout(set = 0, binding = 0) uniform sampler2D uSrc;
+#if defined(ESR_FIRST) || defined(ESR_LAST)
+layout(set = 0, binding = 0) uniform sampler2D uSrc;    /* (not the body's: netStep has no texture) */
+#endif
 #ifdef ESR_LAST
 layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D uDst;
 #endif
@@ -59,11 +62,13 @@ vec2 W(int i)
     return unpackHalf2x16(wu[i]);
 }
 
+#if defined(ESR_FIRST) || defined(ESR_LAST)
 vec3 premul(ivec2 q)
 {
     vec4 t = texelFetch(uSrc, q, 0);
     return t.rgb * t.a;
 }
+#endif
 
 void main()
 {

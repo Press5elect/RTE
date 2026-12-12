@@ -36,7 +36,7 @@ const ShaderInfo k_shaders[] = {
       2 * 20 * 20 + 4 * (6 * 16 * 16 + 6 * 14 * 14) },
     /* esr: a 10 x 10 tile, 3 floats (esr_first) or 32 half pairs a texel */
     { "esr_first", RTE_SPV(esr_first), kBindSource | kBindWords | kBindActs, StorageFormat::None, 4 * 10 * 10 * 3 },
-    { "esr", RTE_SPV(esr), kBindSource | kBindWords | kBindActs, StorageFormat::None, 4 * 10 * 10 * 32 },
+    { "esr", RTE_SPV(esr), kBindWords | kBindActs, StorageFormat::None, 4 * 10 * 10 * 32 },
     { "esr_last", RTE_SPV(esr_last), kBindSource | kBindResult | kBindWords | kBindActs, StorageFormat::Rgba16f,
       4 * 10 * 10 * 32 },
     { "esr_merge", RTE_SPV(esr_merge), kBindSource | kBindResult | kBindOriginal, StorageFormat::Rgba8, 0 },
