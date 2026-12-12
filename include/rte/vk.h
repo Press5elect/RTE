@@ -225,6 +225,12 @@ public:
     bool canMake() override;
     void evicted(std::uint32_t entry) override;
     bool make(const Job &job) override;
+    /* Spread: the backend's learnt costs (gpuStats), and Esr's network from the source hook */
+    double nsPerPx(Algo a) override;
+    double nsPerNetUnit() override;
+    std::uint32_t netBegin(const Job &job) override;
+    std::uint32_t netStep(std::uint32_t net, std::uint32_t layers) override;
+    void netCancel(std::uint32_t net) override;
 
 private:
     Backend &b_;

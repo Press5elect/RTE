@@ -1289,13 +1289,45 @@ void BackendExecutor::evicted(std::uint32_t entry)
 bool BackendExecutor::make(const Job &job)
 {
     Source src;
-    if (!h_.source || !h_.source(h_.user, job.id, &src) || !b_.make(cb_, job, src)) {
+    if (!h_.source || !h_.source(h_.user, job.id, &src) || !b_.make(cb_, job, src, job.net)) {
         return false;
     }
     if (h_.made) {
         h_.made(h_.user, job.entry, *b_.entry(job.entry));
     }
     return true;
+}
+
+static_assert(kNetMaxTexels == kEsrMaxTexels && kNetBodyLayers == kEsrBody, "the scheduler's Esr limits");
+
+double BackendExecutor::nsPerPx(Algo a)
+{
+    const unsigned k = static_cast<unsigned>(a);
+    return k < 8 ? b_.gpuStats(false).nsPerPx[k] : -1.0;
+}
+
+double BackendExecutor::nsPerNetUnit()
+{
+    return b_.gpuStats(false).nsPerNetUnit;
+}
+
+std::uint32_t BackendExecutor::netBegin(const Job &job)
+{
+    Source src;
+    if (!h_.source || !h_.source(h_.user, job.id, &src)) {
+        return 0;
+    }
+    return b_.netBegin(cb_, src, job.wrap & 3u);
+}
+
+std::uint32_t BackendExecutor::netStep(std::uint32_t net, std::uint32_t layers)
+{
+    return b_.netStep(cb_, net, layers);
+}
+
+void BackendExecutor::netCancel(std::uint32_t net)
+{
+    b_.netCancel(net);
 }
 
 } // namespace vk

@@ -23,6 +23,12 @@ struct Stats {
     std::uint32_t reverted = 0;     /* textures redefined with other texels while linked */
     std::uint32_t failed = 0;       /* textures not enhanced (plan or image failed) */
     std::uint32_t deferred = 0;     /* frame ends cut short: no room or no slot */
+    /* Config::spread, and Esr */
+    std::uint32_t upgraded = 0;     /* edge-filter images replaced by the configured filter's */
+    std::uint32_t upFailed = 0;     /* upgrades that could not be made: the edge filter's image stays */
+    std::uint32_t netBegun = 0;     /* Esr networks begun */
+    std::uint32_t netCancelled = 0; /* networks let go: their texture or image changed */
+    std::uint64_t netTexels = 0;    /* network layers recorded, in source texels */
 };
 
 } // namespace rte

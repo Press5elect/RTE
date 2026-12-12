@@ -67,7 +67,8 @@ bool config_valid(const Config &c)
     return (c.factor == 0 || c.factor == 2 || c.factor == 4 || c.factor == 6) && c.budget >= (64ull << 20) &&
            c.budget <= (4096ull << 20) && c.minSide >= 1 && c.maxSide >= 2 * c.minSide &&
            c.maxSide <= 16384 && c.recentFrames >= 1 && c.entries >= 1 && c.entries <= 65536 &&
-           c.frameJobs >= 1 && c.framePx >= 1 && c.sharpnessStops >= 0.0f && c.sharpnessStops <= 8.0f;
+           c.frameJobs >= 1 && c.framePx >= 1 && c.sharpnessStops >= 0.0f && c.sharpnessStops <= 8.0f &&
+           c.spreadMs >= 0.5f && c.spreadMs <= 8.0f;
 }
 
 bool config_set(Config &c, const char *name, const char *value)
@@ -93,6 +94,18 @@ bool config_set(Config &c, const char *name, const char *value)
             return false;
         }
         n.adaptive = b;
+    } else if (!std::strcmp(name, "spread")) {
+        if (!read_bool(value, &b)) {
+            return false;
+        }
+        n.spread = b;
+    } else if (!std::strcmp(name, "spread_ms")) {
+        char *end = nullptr;
+        const float v = std::strtof(value, &end);
+        if (end == value || *end || !(v >= 0.5f && v <= 8.0f)) {
+            return false;
+        }
+        n.spreadMs = v;
     } else if (!std::strcmp(name, "budget_mib")) {
         if (!read_u64(value, &u) || u < 64 || u > 4096) {
             return false;

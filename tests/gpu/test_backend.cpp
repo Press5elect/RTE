@@ -687,11 +687,15 @@ const char *algo_name(rte::Algo a)
  * on lavapipe, Mesa main 2026-12-12: largest 1, in 2% of the bytes) */
 constexpr int kFsrcnnTol = 1, kFsrcnn16Tol = 3, kEsrTol = 1;
 
-void scenario(rte::Algo algo, unsigned factor, bool f16 = false)
+/* spread: Config::spread (fsrcnn, esr): the edge filter's images first, the filter's in their
+ * place over later frames (esr's network in steps), which must end as the same images */
+void scenario(rte::Algo algo, unsigned factor, bool f16 = false, bool spread = false)
 {
     rte::Config c;
     c.factor = factor;
     c.algo = algo;
+    c.spread = spread;
+    c.spreadMs = 8.0f;
     c.stableFrames = 3;
     c.sharpnessStops = 1.0f;
     std::vector<Tex> tex = {
@@ -732,8 +736,8 @@ void scenario(rte::Algo algo, unsigned factor, bool f16 = false)
         d.fmt = tex[i].fmt;
         sch.defined(i, 0x1000u + i, d);
     }
-    /* the frames: every texture sampled each frame, until all are made */
-    for (int frame = 0; frame < 12; frame++) {
+    /* the frames: every texture sampled each frame, until all are made (spread: and upgraded) */
+    for (int frame = 0; frame < (spread ? 2000 : 12) && (!spread || sch.stats().upgraded < tex.size()); frame++) {
         VkCommandBuffer cb = frame_begin();
         for (uint32_t i = 0; i < tex.size(); i++) {
             sch.touched(i, tex[i].clamp);
@@ -749,7 +753,16 @@ void scenario(rte::Algo algo, unsigned factor, bool f16 = false)
         frame_submit();
     }
     idle();
-    RT_EQ(hk.made, tex.size());
+    const unsigned images = spread ? 2u * (unsigned)tex.size() : (unsigned)tex.size();
+    if (spread) {
+        printf("test_backend: %s %ux spread: %u upgraded (%u networks begun, %u let go), %u frames\n",
+               algo_name(algo), factor, sch.stats().upgraded, sch.stats().netBegun, sch.stats().netCancelled,
+               (unsigned)sch.frame());
+        RT_EQ(sch.stats().upgraded, tex.size());
+        RT_EQ(sch.stats().upFailed, 0u);
+        RT_EQ(hk.evicted, tex.size());          /* every edge-filter image given up */
+    }
+    RT_EQ(hk.made, images);
     /* the GPU statistics: the ring's frames read (the GPU is idle), every image counted, the
      * filter's cost a texel learnt (only one filter ran) */
     if (be->caps().timestampBits) {
@@ -761,7 +774,7 @@ void scenario(rte::Algo algo, unsigned factor, bool f16 = false)
                "(the longest %.3f), %.3f ns a texel\n", algo_name(algo), factor, gs.frames,
                (unsigned long long)gs.jobs, (double)gs.px / 1.0e6, gs.msSum, gs.msMax,
                gs.nsPerPx[(unsigned)algo]);
-        RT_EQ(gs.jobs, (uint64_t)tex.size());
+        RT_EQ(gs.jobs, (uint64_t)images);
         RT_CHECK(gs.px > 0 && gs.msSum > 0.0 && gs.msMax <= gs.msSum);
         RT_CHECK(gs.nsPerPx[(unsigned)algo] > 0.0);
         RT_EQ(be->gpuStats(false).frames, 0u);
@@ -1079,6 +1092,8 @@ int main(int argc, char **argv)
     } else {
         printf("test_backend: fsrcnn16 skipped: no shaderFloat16 on this device\n");
     }
+    scenario(rte::Algo::Fsrcnn, 4, false, true);
+    scenario(rte::Algo::Esr, 4, false, true);
     eviction();
     esr_steps();
     /* what RTE asked for: nothing that submits, waits or makes the emulator's objects */

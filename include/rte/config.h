@@ -36,6 +36,13 @@ struct Config {
                                                FSR1 default ("medium") */
     bool adaptive = false;                  /* AdaptiveScaler's memory rule (rte/scaler.h); off:
                                                the plan is OGBox's exactly */
+    /* Spread (TextureScheduler, OGBox's NC_HLE_RTE_SPREAD): with Fsrcnn or Esr, a texture's image
+     * is made by EdgeLanczos2 first, and the filter's in its place later, in frames that make no new
+     * image, within spreadMs of GPU time a frame (the executor's learnt cost); Esr's network's
+     * layers over several frames (Executor::netBegin, netStep). Off: the filter's image at once,
+     * in one recording. */
+    bool spread = false;
+    float spreadMs = 2.0f;                  /* 0.5 .. 8 (NC_HLE_RTE_SPREAD_MS) */
 };
 
 /* NC_HLE_TEXUP's reading: 2, 4 or 6, anything else 0 (hle_texup_parse, with 6 added) */
@@ -47,7 +54,7 @@ std::uint64_t parse_budget_mib(const char *s, std::uint64_t fallback = 1024ull <
 /* One setting by name ("factor", "keep_block_format", "budget_mib", "stable_frames",
  * "recent_frames", "entries", "frame_px", "frame_jobs",
  * "algo" (edge-lanczos2 | lanczos3 | easu | easu-rcas | fsrcnn | esr), "sharpness_stops" (0..8),
- * "adaptive", "min_side", "max_side"). False: an unknown name or a value out of range, and the
+ * "adaptive", "min_side", "max_side", "spread", "spread_ms" (0.5..8)). False: an unknown name or a value out of range, and the
  * config is left as it was. */
 bool config_set(Config &c, const char *name, const char *value);
 

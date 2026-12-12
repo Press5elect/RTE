@@ -6,7 +6,9 @@
  *
  * TextureScheduler with a recording executor: when images are made (stable for 60 frames and
  * sampled within 2, as OGBox's vk/draw.c), sharing by content key, redefinition, eviction and the
- * links it breaks, the frame's limits, failures and the executor's refusals.
+ * links it breaks, the frame's limits, failures and the executor's refusals; spread: the edge
+ * filter's image first, the configured filter's in its place within the GPU budget, Esr's network
+ * over frames and let go when its texture changes.
  */
 #include "rte/scheduler.h"
 #include "rte_test.h"
@@ -19,6 +21,28 @@ struct Rec final : rte::Executor {
     bool slots = true, ok = true;
     std::vector<rte::Job> made;
     std::vector<uint32_t> evictedEntries;
+    /* spread */
+    double ns = -1.0, nsNet = -1.0;
+    uint32_t nextNet = 7, begun = 0, steps = 0, cancelled = 0, beginOk = 1;
+    uint32_t netLeft[64] = {};
+    double nsPerPx(rte::Algo) override { return ns; }
+    double nsPerNetUnit() override { return nsNet; }
+    uint32_t netBegin(const rte::Job &) override
+    {
+        if (!beginOk) {
+            return 0;
+        }
+        begun++;
+        netLeft[nextNet] = rte::kNetBodyLayers;
+        return nextNet++;
+    }
+    uint32_t netStep(uint32_t net, uint32_t layers) override
+    {
+        steps++;
+        netLeft[net] -= layers < netLeft[net] ? layers : netLeft[net];
+        return netLeft[net];
+    }
+    void netCancel(uint32_t) override { cancelled++; }
     bool canMake() override { return slots; }
     void evicted(uint32_t e) override { evictedEntries.push_back(e); }
     bool make(const rte::Job &j) override
@@ -225,6 +249,139 @@ static void test_failures()
     RT_EQ(z.made.size(), 0);
 }
 
+static rte::Config spreadCfg(rte::Algo a, bool spread = true)
+{
+    rte::Config c = cfg(2);
+    c.algo = a;
+    c.spread = spread;
+    return c;
+}
+
+static void test_spread_fsrcnn()
+{
+    rte::TextureScheduler s(spreadCfg(rte::Algo::Fsrcnn), 8);
+    Rec x;
+    s.defined(0, 0xB1, tex(64, 64));
+    s.defined(1, 0xB1, tex(64, 64));            /* the same texels: one image for both */
+    frames(s, x, 60, { 0, 1 });
+    RT_EQ(x.made.size(), 1);
+    RT_EQ((int)x.made[0].plan.algo, (int)rte::Algo::EdgeLanczos2);  /* the edge filter's first */
+    RT_EQ(s.touched(0, 0), 0);
+    frames(s, x, 1, { 0, 1 });                  /* a frame with no new image: FSRCNN's in its place */
+    RT_EQ(x.made.size(), 2);
+    RT_EQ((int)x.made[1].plan.algo, (int)rte::Algo::Fsrcnn);
+    RT_EQ(x.made[1].entry, 1);
+    RT_EQ(x.evictedEntries.size(), 1);          /* the edge filter's image went */
+    RT_EQ(x.evictedEntries[0], 0);
+    RT_EQ(s.touched(0, 0), 1);                  /* both objects sample the new one */
+    RT_EQ(s.touched(1, 0), 1);
+    RT_EQ(s.stats().upgraded, 1);
+    RT_EQ(s.cache().count(), 1);
+    frames(s, x, 20, { 0, 1 });
+    RT_EQ(x.made.size(), 2);                    /* upgraded once */
+    /* off (spread false): FSRCNN's image at once */
+    rte::TextureScheduler n(spreadCfg(rte::Algo::Fsrcnn, false), 4);
+    Rec y;
+    n.defined(0, 0xB2, tex(64, 64));
+    frames(n, y, 70, { 0 });
+    RT_EQ(y.made.size(), 1);
+    RT_EQ((int)y.made[0].plan.algo, (int)rte::Algo::Fsrcnn);
+    /* not sampled lately: not upgraded */
+    rte::TextureScheduler q(spreadCfg(rte::Algo::Fsrcnn), 4);
+    Rec z;
+    q.defined(0, 0xB3, tex(64, 64));
+    frames(q, z, 60, { 0 });
+    z.slots = false;                            /* (no room for the upgrade while it is recent) */
+    frames(q, z, 5, {});
+    z.slots = true;
+    frames(q, z, 10, {});
+    RT_EQ(z.made.size(), 1);
+    frames(q, z, 1, { 0 });
+    RT_EQ(z.made.size(), 2);
+}
+
+static void test_spread_budget()
+{
+    rte::TextureScheduler s(spreadCfg(rte::Algo::Fsrcnn), 8);
+    Rec x;
+    x.ns = 100.0;                               /* 2 ms: 20000 output texels a frame */
+    s.defined(0, 0xC1, tex(32, 32));            /* 64 x 64 = 4096 texels: 0.41 ms */
+    s.defined(1, 0xC2, tex(32, 32));
+    s.defined(2, 0xC3, tex(256, 256));          /* 512 x 512: 26 ms, over the budget */
+    frames(s, x, 60, { 0, 1, 2 });
+    RT_EQ(x.made.size(), 3);
+    frames(s, x, 1, { 0, 1, 2 });               /* the two small ones; the big one waits */
+    RT_EQ(x.made.size(), 5);
+    RT_EQ(x.made[3].id, 0);
+    RT_EQ(x.made[4].id, 1);
+    frames(s, x, 1, { 0, 1, 2 });               /* the big one alone (4 frames since none) */
+    RT_EQ(x.made.size(), 6);
+    RT_EQ(x.made[5].id, 2);
+    RT_EQ(s.stats().upgraded, 3);
+    /* an upgrade the executor cannot make: the edge filter's image stays, not tried again */
+    rte::TextureScheduler f(spreadCfg(rte::Algo::Fsrcnn), 4);
+    Rec y;
+    f.defined(0, 0xC4, tex(64, 64));
+    frames(f, y, 60, { 0 });
+    y.ok = false;
+    frames(f, y, 5, { 0 });
+    RT_EQ(f.stats().upFailed, 1);
+    RT_EQ(f.touched(0, 0), 0);
+    y.ok = true;
+    frames(f, y, 5, { 0 });
+    RT_EQ(y.made.size(), 1);
+}
+
+static void test_spread_esr()
+{
+    rte::TextureScheduler s(spreadCfg(rte::Algo::Esr), 8);
+    Rec x;
+    x.nsNet = 100.0;                            /* 64 x 64 a layer: 0.41 ms, 4 layers a frame */
+    s.defined(0, 0xD1, tex(64, 64));
+    frames(s, x, 60, { 0 });
+    RT_EQ(x.made.size(), 1);
+    RT_EQ((int)x.made[0].plan.algo, (int)rte::Algo::EdgeLanczos2);
+    frames(s, x, 1, { 0 });
+    RT_EQ(x.begun, 1);                          /* the network's first layer */
+    frames(s, x, 8, { 0 });                     /* 32 layers, 4 a frame */
+    RT_EQ(x.steps, 8);
+    RT_EQ(x.made.size(), 1);
+    frames(s, x, 1, { 0 });                     /* the last layer and the image */
+    RT_EQ(x.made.size(), 2);
+    RT_EQ((int)x.made[1].plan.algo, (int)rte::Algo::Esr);
+    RT_EQ(x.made[1].net, 7);
+    RT_EQ(s.touched(0, 0), 1);
+    RT_EQ(s.stats().upgraded, 1);
+    RT_EQ(s.stats().netBegun, 1);
+    RT_EQ(s.stats().netTexels, 34u * 64 * 64);
+    frames(s, x, 10, { 0 });
+    RT_EQ(x.begun, 1);                          /* nothing more to do */
+    /* the texture changes while its network runs: let go */
+    s.defined(1, 0xD2, tex(64, 64));
+    frames(s, x, 60, { 1 });
+    frames(s, x, 2, { 1 });
+    RT_EQ(x.begun, 2);
+    s.defined(1, 0xD3, tex(64, 64));
+    frames(s, x, 1, { 1 });
+    RT_EQ(x.cancelled, 1);
+    RT_EQ(s.stats().netCancelled, 1);
+    /* over kNetMaxTexels: the edge filter's image stays, no network */
+    const size_t before = x.made.size();
+    const uint32_t begun = x.begun;
+    s.defined(2, 0xD4, tex(1024, 512));
+    frames(s, x, 70, { 2 });
+    RT_EQ(x.made.size(), before + 1);           /* the edge filter's */
+    RT_EQ(x.begun, begun);
+    /* netBegin refused: counted, the edge filter's image stays */
+    rte::TextureScheduler r(spreadCfg(rte::Algo::Esr), 4);
+    Rec y;
+    y.beginOk = 0;
+    r.defined(0, 0xD5, tex(64, 64));
+    frames(r, y, 62, { 0 });
+    RT_EQ(r.stats().upFailed, 1);
+    RT_EQ(r.touched(0, 0), 0);
+}
+
 int main()
 {
     test_stable_then_made();
@@ -233,5 +390,8 @@ int main()
     test_eviction();
     test_frame_limits();
     test_failures();
+    test_spread_fsrcnn();
+    test_spread_budget();
+    test_spread_esr();
     RT_DONE();
 }

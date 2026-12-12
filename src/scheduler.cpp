@@ -18,7 +18,7 @@ constexpr unsigned kEvictMax = 16;  /* entries one image may evict (up_make's ev
 } // namespace
 
 TextureScheduler::TextureScheduler(const Config &c, std::uint32_t objects)
-    : cfg_(c), reg_(objects), cache_(c.entries, c.budget)
+    : cfg_(c), reg_(objects), cache_(c.entries, c.budget), fast_(c.entries, 0)
 {
     ev_.reserve(kEvictMax);
 }
@@ -28,6 +28,17 @@ void TextureScheduler::link(TextureState &t, std::uint32_t e)
     t.link = e + 1;
     t.linkGen = cache_.entry(e).gen;
     cache_.touch(e, frame_);
+}
+
+bool TextureScheduler::spread() const
+{
+    return cfg_.spread && (cfg_.algo == Algo::Fsrcnn || cfg_.algo == Algo::Esr);
+}
+
+void TextureScheduler::evicted(Executor &x, std::uint32_t e)
+{
+    fast_[e] = 0;
+    x.evicted(e);
 }
 
 void TextureScheduler::defined(std::uint32_t id, Key key, const TextureDesc &d)
@@ -98,6 +109,7 @@ bool TextureScheduler::frameEnd(Executor &x)
     if (cfg_.factor < 2) {
         return false;
     }
+    const bool spreading = spread();
     unsigned made = 0;
     std::uint64_t px = 0;
     bool any = false;
@@ -122,6 +134,9 @@ bool TextureScheduler::frameEnd(Executor &x)
             st_.failed++;
             continue;
         }
+        if (spreading) {
+            job.plan.algo = Algo::EdgeLanczos2;     /* (the configured filter's later, in its place) */
+        }
         any = true;
         if (!x.canMake()) {
             st_.deferred++;
@@ -130,7 +145,7 @@ bool TextureScheduler::frameEnd(Executor &x)
         ev_.clear();
         const int e = cache_.room(job.plan.bytes, frame_ - 1, ev_, kEvictMax);
         for (std::uint32_t i : ev_) {
-            x.evicted(i);
+            evicted(x, i);
         }
         st_.evicted += static_cast<std::uint32_t>(ev_.size());
         if (e < 0) {
@@ -147,6 +162,7 @@ bool TextureScheduler::frameEnd(Executor &x)
             continue;
         }
         cache_.put(job.entry, t.key, job.plan.bytes, frame_);
+        fast_[job.entry] = spreading;
         link(t, job.entry);
         made++;
         px += static_cast<std::uint64_t>(job.plan.w) * job.plan.h;
@@ -154,7 +170,200 @@ bool TextureScheduler::frameEnd(Executor &x)
         st_.madeBlock += job.plan.fmt != Format::RGBA8;
         st_.madePx += static_cast<std::uint64_t>(job.plan.w) * job.plan.h;
     }
+    if (spreading && !made) {
+        any |= cfg_.algo == Algo::Esr ? esrStep(x) : upgrades(x);
+    }
     return any;
+}
+
+int TextureScheduler::replace(Executor &x, std::uint32_t id, std::uint32_t old, Job &job)
+{
+    TextureState &t = reg_.at(id);
+    const std::uint32_t oldGen = cache_.entry(old).gen;
+    if (!x.canMake()) {
+        return -1;
+    }
+    ev_.clear();
+    const int e = cache_.room(job.plan.bytes, frame_ - 1, ev_, kEvictMax);
+    for (std::uint32_t i : ev_) {
+        evicted(x, i);
+    }
+    st_.evicted += static_cast<std::uint32_t>(ev_.size());
+    if (e < 0) {
+        return -1;
+    }
+    job.id = id;
+    job.key = t.key;
+    job.entry = static_cast<std::uint32_t>(e);
+    job.wrap = ~static_cast<std::uint32_t>(t.clamp) & 3u;
+    if (!x.make(job)) {
+        return 0;
+    }
+    /* the old image goes (unless the room taken evicted it), its objects take this one */
+    if (static_cast<std::uint32_t>(e) != old && cache_.entry(old).key == t.key && cache_.entry(old).gen == oldGen) {
+        cache_.drop(old);
+        evicted(x, old);
+    }
+    cache_.put(job.entry, t.key, job.plan.bytes, frame_);
+    fast_[job.entry] = 0;
+    for (std::uint32_t o = 0; o < reg_.capacity(); o++) {
+        TextureState &u = reg_.at(o);
+        if (u.live && u.key == t.key) {
+            link(u, job.entry);
+        }
+    }
+    st_.upgraded++;
+    return 1;
+}
+
+bool TextureScheduler::upgrades(Executor &x)
+{
+    const double known = x.nsPerPx(cfg_.algo), ns = known > 0.0 ? known : 4.0;
+    double left = static_cast<double>(cfg_.spreadMs) * 1.0e6;
+    unsigned done = 0;
+    for (std::uint32_t id = 0; id < reg_.capacity() && done < cfg_.frameJobs; id++) {
+        TextureState &t = reg_.at(id);
+        if (!t.live || !t.key || !t.link || t.used + cfg_.recentFrames < frame_) {
+            continue;
+        }
+        const std::uint32_t e = t.link - 1;
+        const CacheEntry &c = cache_.entry(e);
+        if (!fast_[e] || c.gen != t.linkGen || c.key != t.key) {
+            continue;
+        }
+        Job job;
+        const Pressure pr{ cache_.budget(), cache_.bytes() };
+        if (!choose(t.desc, cfg_, pr, &job.plan)) {
+            fast_[e] = 0;
+            continue;
+        }
+        const double cost = static_cast<double>(job.plan.w) * job.plan.h * ns;
+        const bool big = cost > left;
+        if (big && (done || frame_ - bigAt_ < 4)) {
+            continue;                   /* (a smaller one may fit) */
+        }
+        const int r = replace(x, id, e, job);
+        if (r < 0) {
+            break;                      /* no room this frame */
+        }
+        if (r == 0) {
+            fast_[e] = 0;               /* kept as it is */
+            st_.upFailed++;
+            continue;
+        }
+        done++;
+        left -= cost;
+        if (big) {
+            bigAt_ = frame_;
+            break;
+        }
+    }
+    return done != 0;
+}
+
+void TextureScheduler::netCancel(Executor &x)
+{
+    x.netCancel(net_.handle);
+    net_.handle = 0;
+    st_.netCancelled++;
+}
+
+bool TextureScheduler::esrStep(Executor &x)
+{
+    const double known = x.nsPerNetUnit(), ns = known > 0.0 ? known : 25.0;
+    const double left = static_cast<double>(cfg_.spreadMs) * 1.0e6;
+    if (net_.handle) {
+        const bool valid = reg_.valid(net_.id);
+        TextureState *t = valid ? &reg_.at(net_.id) : nullptr;
+        const CacheEntry &c = cache_.entry(net_.entry);
+        if (!t || !t->live || t->key != net_.key || t->link != net_.entry + 1 || t->linkGen != net_.gen ||
+            !fast_[net_.entry] || c.key != net_.key || c.gen != net_.gen || t->desc.w != net_.w ||
+            t->desc.h != net_.h) {
+            netCancel(x);
+            return false;
+        }
+        const double layer = static_cast<double>(net_.w) * net_.h * ns;
+        std::uint32_t n = static_cast<std::uint32_t>(left / layer);
+        if (!n) {                       /* one layer over the budget: alone, at most every 4 frames */
+            if (frame_ - bigAt_ < 4) {
+                return false;
+            }
+            bigAt_ = frame_;
+            n = 1;
+        }
+        if (net_.left) {
+            if (!x.canMake()) {
+                return false;           /* (the adapter's moment to record: not now) */
+            }
+            const std::uint32_t before = net_.left;
+            net_.left = x.netStep(net_.handle, n);
+            st_.netTexels += static_cast<std::uint64_t>(before - net_.left) * net_.w * net_.h;
+            return net_.left != before;
+        }
+        Job job;                        /* the last layer and the image */
+        const Pressure pr{ cache_.budget(), cache_.bytes() };
+        if (!choose(t->desc, cfg_, pr, &job.plan)) {
+            fast_[net_.entry] = 0;
+            netCancel(x);
+            return false;
+        }
+        job.net = net_.handle;
+        const int r = replace(x, net_.id, net_.entry, job);
+        if (r < 0) {
+            return false;               /* no room this frame: the network waits */
+        }
+        if (r == 0) {
+            fast_[net_.entry] = 0;      /* kept as it is */
+            st_.upFailed++;
+            netCancel(x);
+            st_.netCancelled--;         /* (counted as could not be) */
+            return false;
+        }
+        net_.handle = 0;                /* (used up by make) */
+        st_.netTexels += static_cast<std::uint64_t>(net_.w) * net_.h;
+        return true;
+    }
+    for (std::uint32_t id = 0; id < reg_.capacity(); id++) {
+        TextureState &t = reg_.at(id);
+        if (!t.live || !t.key || !t.link || t.used + cfg_.recentFrames < frame_) {
+            continue;
+        }
+        const std::uint32_t e = t.link - 1;
+        const CacheEntry &c = cache_.entry(e);
+        if (!fast_[e] || c.gen != t.linkGen || c.key != t.key) {
+            continue;
+        }
+        if (static_cast<std::uint64_t>(t.desc.w) * t.desc.h > kNetMaxTexels) {
+            fast_[e] = 0;               /* the edge filter's image stays */
+            continue;
+        }
+        if (!x.canMake()) {
+            return false;
+        }
+        Job job;
+        job.id = id;
+        job.key = t.key;
+        job.entry = e;
+        job.wrap = ~static_cast<std::uint32_t>(t.clamp) & 3u;
+        const std::uint32_t h = x.netBegin(job);
+        if (!h) {
+            fast_[e] = 0;
+            st_.upFailed++;
+            continue;
+        }
+        net_.handle = h;
+        net_.id = id;
+        net_.entry = e;
+        net_.gen = c.gen;
+        net_.key = t.key;
+        net_.w = t.desc.w;
+        net_.h = t.desc.h;
+        net_.left = kNetBodyLayers;
+        st_.netBegun++;
+        st_.netTexels += static_cast<std::uint64_t>(t.desc.w) * t.desc.h;
+        return true;
+    }
+    return false;
 }
 
 } // namespace rte

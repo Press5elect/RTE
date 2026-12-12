@@ -12,7 +12,7 @@ Where it is used so far:
 | App | Adapter |
 | --- | --- |
 | OGBox (original Xbox, hakuX) | Done: in OGBox 1.0.8 |
-| Crux2 (PlayStation 2, PCSX2) | Done: on Crux2's work branch, in its next release (2x, 4x and 6x; run on a console) |
+| Crux2 (PlayStation 2, PCSX2) | Done: 2x, 4x and 6x run on a console; FSRCNN and Real-ESRGAN added (not yet run on a console there) |
 | PSFlycast (Dreamcast, Flycast) | Possible: it draws with Vulkan and upscales textures with xBRZ on the CPU, which RTE could do on the GPU |
 | PSSwanStation (PlayStation, SwanStation) | Possible: SwanStation has a Vulkan renderer; its textures are read from the console's video memory as it draws, so the adapter has to find where to hook in |
 
@@ -184,6 +184,25 @@ same before the last call or cancels. `gpuStats()` learns one layer's GPU time p
 many layers fit its budget. The backend test makes an image in 7 frames of 5 layers and gets the
 same bytes as in one recording.
 
+### Spreading the networks over frames (`Config::spread`)
+
+`TextureScheduler` can do this itself, as OGBox's core does with its own cache: with
+`Config::spread` (`spread=1` by name) and `Fsrcnn` or `Esr`, each new image is made by the
+edge-directed filter at once, and in frames that make no new image the scheduler redoes the
+textures sampled lately with the network, within `Config::spreadMs` of GPU time a frame (2 ms by
+default, 0.5 to 8) by the executor's learnt costs (`nsPerPx`, `nsPerNetUnit`; 4 ns a texel and 25
+ns a layer and source texel until learnt), one job over that budget at most every 4 frames.
+FSRCNN's image is made in one go; Esr runs one network at a time, its first layer, then its body
+layers as many as fit, then its last layer and the image. The new image goes in a new cache entry,
+the edge filter's entry is then dropped through `Executor::evicted`, and every object with those
+texels samples the new one. A network whose texture, texels or edge-filter image changed meanwhile
+is let go. `BackendExecutor` provides the costs and the network calls from the backend;
+`Executor::canMake` is asked before each image and each network step, so an adapter can end its
+own render pass there. The scheduler test checks the order, the budget and the cancelling with a
+recording executor; the backend test runs FSRCNN and Real-ESRGAN spread at 4x on the GPU and
+compares the final images with the references, as the unspread ones are. The C interface's
+executor has no network calls: there `Esr` with `spread` keeps the edge filter's images.
+
 ### xBRZ
 
 `Algo::Xbrz` (`xbrz` by name) is Zenju's xBRZ 1.8 (GPL-3.0, `tests/xbrz/`), the scaler made for
@@ -267,7 +286,9 @@ area loaded fell from 9 to 1 and the longest from 61.5 to 38.7 ms, so OGBox make
 OGBox's test build IN spread FSRCNN's work over frames (an edge-filtered image first, FSRCNN's
 later in its place, within a GPU-time budget learnt from `gpuStats()`): no refresh was skipped after
 the game's first 2 s, against 33 with every image made at once. Real-ESRGAN can be spread over frames
-too (above); coming next is OGBox using it, and a console run.
+too (above): OGBox's test build IO ran it on the console spread so (13 to 25 ns a layer and source
+texel), and it is OGBox's default since. Crux2 uses the scheduler's own spreading (above) for its
+FSRCNN and Real-ESRGAN choices; not yet run on a console there.
 
 ## Building and testing
 

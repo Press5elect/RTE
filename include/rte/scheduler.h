@@ -24,6 +24,17 @@
  * Staleness: an object linked to (entry, generation) samples its own texture once that entry is
  * evicted (the generation moved), and a redefinition unlinks it; a job is made and linked within
  * one frameEnd, so no job outlives the state it was planned from.
+ *
+ * Spread (Config::spread with Fsrcnn or Esr; OGBox's up_upgrades and up_esr): new images
+ * are made by EdgeLanczos2, and in a frame that makes no new image the configured filter redoes
+ * one or more of them that were sampled lately, within Config::spreadMs of GPU time by the
+ * executor's learnt cost (nsPerPx, nsPerNetUnit; 4 ns a texel and 25 ns a layer and source texel
+ * until learnt), one job over that budget at most every 4 frames. The new image goes in a new
+ * entry; the edge filter's entry is then dropped (Executor::evicted) and every object of those
+ * texels linked to the new one. Esr runs one network at a time: netBegin (its first layer), netStep
+ * (its body layers, as many as fit) in later frames, and make with the finished network; a network
+ * whose object, texels or edge-filter image changed meanwhile is let go (netCancel). An upgrade
+ * that cannot be made leaves the edge filter's image.
  */
 #ifndef RTE_SCHEDULER_H
 #define RTE_SCHEDULER_H
@@ -46,19 +57,37 @@ struct Job {
     Plan plan;
     std::uint32_t entry = 0;    /* the cache entry it goes in (the adapter's image array index) */
     std::uint32_t wrap = 0;     /* bits 0, 1: the filter wraps on x, y (no sampler clamped it) */
+    std::uint32_t net = 0;      /* Esr spread: the network netStep finished for this source (0: none) */
 };
+
+/* Esr: the largest source a network is begun for (= vk::kEsrMaxTexels: its activations, 64 MiB),
+ * and its body's layers (rte/reference.h kEsrBody) */
+constexpr std::uint64_t kNetMaxTexels = 512u * 512u;
+constexpr std::uint32_t kNetBodyLayers = 32;
 
 /* The adapter's GPU side, called from frameEnd */
 class Executor {
 public:
     virtual ~Executor() = default;
     /* Whether another image can be made now (OGBox: bindless slots left); false ends the frame's
-     * making */
+     * making. Asked before each image and each Esr network step: the adapter may end its own render
+     * pass here, before RTE's first command of the frame */
     virtual bool canMake() = 0;
     /* The image of entry went (the budget): free it once no submission samples it */
     virtual void evicted(std::uint32_t entry) = 0;
     /* Record job's image: true made, false not (the object is not tried again until redefined) */
     virtual bool make(const Job &job) = 0;
+
+    /* Spread (optional: the defaults make no upgrade's cost known and begin no network) */
+    /* A filter's learnt GPU time a level-0 output texel, ns; < 0 not known */
+    virtual double nsPerPx(Algo) { return -1.0; }
+    /* An Esr layer's learnt GPU time a source texel, ns; < 0 not known */
+    virtual double nsPerNetUnit() { return -1.0; }
+    /* Record an Esr network's first layer from job.id's texture (job.wrap): its handle, 0 none */
+    virtual std::uint32_t netBegin(const Job &) { return 0; }
+    /* Record up to layers more of its body: the layers left (0: ready for make with job.net) */
+    virtual std::uint32_t netStep(std::uint32_t, std::uint32_t) { return 0; }
+    virtual void netCancel(std::uint32_t) {}
 };
 
 class TextureScheduler {
@@ -85,6 +114,14 @@ public:
 
 private:
     void link(TextureState &t, std::uint32_t e);
+    bool spread() const;
+    /* An upgrade's image for object id (linked to entry old) made in a new entry: 1 made, 0 not (the
+     * old image stays), -1 no room or slot this frame */
+    int replace(Executor &x, std::uint32_t id, std::uint32_t old, Job &job);
+    void evicted(Executor &x, std::uint32_t e);
+    bool upgrades(Executor &x);
+    bool esrStep(Executor &x);
+    void netCancel(Executor &x);
 
     Config cfg_;
     TextureRegistry reg_;
@@ -92,6 +129,13 @@ private:
     std::uint64_t frame_ = 0;
     Stats st_;
     std::vector<std::uint32_t> ev_;
+    std::vector<std::uint8_t> fast_;    /* by entry: the image is the edge filter's, to be upgraded */
+    std::uint64_t bigAt_ = 0;           /* the frame of the last job over the spread budget */
+    struct Net {
+        std::uint32_t handle = 0;       /* the executor's network (0: none in flight) */
+        std::uint32_t id = 0, entry = 0, gen = 0, w = 0, h = 0, left = 0;
+        Key key = 0;
+    } net_;
 };
 
 } // namespace rte
