@@ -670,12 +670,12 @@ std::unique_ptr<Backend> Backend::create(const Host &h, std::uint32_t entries, f
             c.fsrcnn = false;
         }
     }
-    if (c.esr) {                        /* Real-ESRGAN's weights (2.4 MB), made once */
+    if (c.esr) {                        /* Real-ESRGAN's weights' buffer (2.4 MB; decoded and uploaded by the
+                                           first make or netBegin with Esr: uploadEsr) */
         VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
         bi.size = (VkDeviceSize)kEsrWords * 4;
         bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        bool ok = esr_words().size() == kEsrWords &&
-                  d.f.vkCreateBuffer(h.device, &bi, nullptr, &d.esrBuf) == VK_SUCCESS;
+        bool ok = d.f.vkCreateBuffer(h.device, &bi, nullptr, &d.esrBuf) == VK_SUCCESS;
         if (ok) {
             VkMemoryRequirements r;
             d.f.vkGetBufferMemoryRequirements(h.device, d.esrBuf, &r);

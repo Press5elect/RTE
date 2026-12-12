@@ -19,6 +19,7 @@ namespace rte {
 namespace {
 
 #include "esr_weights.inc"
+static_assert(rte_esr_words_count == kEsrWords, "the embedded weights are the network's layout");
 
 int b64(char c)
 {
