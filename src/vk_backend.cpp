@@ -98,6 +98,10 @@ struct Backend::Impl {
     bool began = false;
     std::uint64_t frame = 0;
     bool slotUsed[kRing] = {};
+    /* each ring frame's images: count, level-0 texels, the filters used (bit per Algo) */
+    std::uint32_t slotJobs[kRing] = {};
+    std::uint64_t slotPx[kRing] = {};
+    std::uint32_t slotAlgos[kRing] = {};
     std::uint64_t tsMask = ~0ull;
 
     void log(const char *fmt, ...) const
@@ -952,6 +956,12 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
     e.fmt = p.fmt;
     e.bytes = p.bytes;
     held_ += p.bytes;
+    {
+        const std::uint32_t slot = (std::uint32_t)(d.frame % kRing);
+        d.slotJobs[slot]++;
+        d.slotPx[slot] += (std::uint64_t)p.w * p.h;
+        d.slotAlgos[slot] |= 1u << ((unsigned)p.algo & 7u);
+    }
     return true;
 }
 
@@ -973,9 +983,38 @@ void Backend::finishFrame(VkCommandBuffer cb)
                                       VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             const std::uint64_t ticks = ((t[1] & d.tsMask) - (t[0] & d.tsMask)) & d.tsMask;
             gpuMs_ = (double)ticks * (double)caps_.timestampPeriod * 1.0e-6;
+            stats_.frames++;
+            stats_.msSum += gpuMs_;
+            stats_.msMax = gpuMs_ > stats_.msMax ? gpuMs_ : stats_.msMax;
+            stats_.jobs += d.slotJobs[old];
+            stats_.px += d.slotPx[old];
+            const std::uint32_t a = d.slotAlgos[old];
+            if (d.slotPx[old] && a && !(a & (a - 1))) {     /* one filter alone: its cost a texel */
+                unsigned k = 0;
+                while (!(a >> k & 1u)) {
+                    k++;
+                }
+                const double ns = gpuMs_ * 1.0e6 / (double)d.slotPx[old];
+                double &m = stats_.nsPerPx[k];
+                m = m < 0.0 ? ns : 0.75 * m + 0.25 * ns;
+            }
         }
         d.slotUsed[old] = false;        /* (its next frame resets it before writing) */
     }
+    d.slotJobs[old] = 0;                /* the ring slot this frame starts on */
+    d.slotPx[old] = 0;
+    d.slotAlgos[old] = 0;
+}
+
+Backend::GpuStats Backend::gpuStats(bool reset)
+{
+    const GpuStats s = stats_;
+    if (reset) {
+        stats_.frames = 0;
+        stats_.msSum = stats_.msMax = 0.0;
+        stats_.jobs = stats_.px = 0;    /* (the costs a texel stay learnt) */
+    }
+    return s;
 }
 
 bool BackendExecutor::canMake()

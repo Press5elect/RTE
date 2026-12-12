@@ -164,7 +164,10 @@ command pool or a command buffer, or presents; the test checks every name it ask
 - Barriers are Vulkan 1.1 `vkCmdPipelineBarrier` (Crux2's device is 1.1). A finished image is in
   `SHADER_READ_ONLY_OPTIMAL`, visible to vertex, fragment and compute shaders.
 - `gpuMs()` is the GPU time of RTE's work in one frame, read 8 frames later from its timestamps
-  and without waiting (a frame the GPU has not finished by then is skipped).
+  and without waiting (a frame the GPU has not finished by then is skipped). `gpuStats()`
+  (`rte_vk_gpu_stats`) sums the measured frames since its last reset (their GPU time, the longest,
+  their images and level-0 texels) and learns each filter's GPU time per output texel from the
+  frames that used that filter alone, so an application can budget the next frame's images.
 - `BackendExecutor` connects `TextureScheduler` to the backend, so the scheduler's per-frame limits
   and the cache's byte budget decide what is made and what is dropped.
 - Each image has its own memory allocation, as OGBox's `make_image` does now. A sub-allocator is
@@ -195,8 +198,11 @@ better. Lanczos-3 and FSR 1 + sharpening ran clean too; no filter was clearly be
 stays the default.
 
 FSRCNN ran on the console in OGBox test builds GP and IL (IL: 6x, 220 images, none fell back,
-59.9 fps once loaded). Coming next: FSRCNN in half precision in an OGBox test build, then other
-apps' adapters as they are wanted.
+59.9 fps once loaded), and in half precision in IM: in the same start, frames over 33 ms while an
+area loaded fell from 9 to 1 and the longest from 61.5 to 38.7 ms, so OGBox makes Half its default.
+Coming next: spreading FSRCNN's work over frames (an edge-filtered image first, FSRCNN's later in
+its place, within a GPU-time budget learnt from `gpuStats()`), then other apps' adapters as they
+are wanted.
 
 ## Building and testing
 

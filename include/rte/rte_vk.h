@@ -76,6 +76,16 @@ bool rte_vk_entry(const RteVk *v, uint32_t entry, VkImage *image, VkImageView *v
 void rte_vk_finish_frame(RteVk *v, VkCommandBuffer cb);
 /* The latest measured frame's GPU time for RTE's images, ms; < 0 none yet */
 double rte_vk_gpu_ms(const RteVk *v);
+/* The measured frames since the last call with reset (rte/vk.h Backend::gpuStats): their count,
+ * GPU time (sum and the longest), images and level-0 texels; each filter's GPU time per output
+ * texel, learnt from frames that used it alone (ns_per_px[RTE_ALGO_*], < 0 not yet) */
+typedef struct RteVkGpuStats {
+    uint32_t frames;
+    double ms_sum, ms_max;
+    uint64_t jobs, px;
+    double ns_per_px[8];
+} RteVkGpuStats;
+void rte_vk_gpu_stats(RteVk *v, RteVkGpuStats *out, int reset);
 
 #ifdef __cplusplus
 }

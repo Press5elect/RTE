@@ -598,7 +598,9 @@ Crux2's work branch (Crux2 `66fff0f`: the hash-cache hook in `GSTextureCache_RTE
 Picture > Graphics > Texture Upscaling), shown on a console at 4x and 6x; 6x itself added for it
 (`e3bcec4`). Step 5, FSRCNN, done in RTE (`cbd1970`, its fp32 path) and in OGBox's test builds GP
 and IL, both seen working on a console (IL at 6x). The fp16 path (`fsrcnn16`) is in RTE as the
-application's choice, off by default; its speed on a console is not yet measured.
+application's choice; on a console (OGBox IM) it cut the loading hitches clearly (frames over
+33 ms 9 to 1), and OGBox makes it its default. Next, §11's upgrade path: the edge filter first,
+FSRCNN later within a GPU-time budget (`gpuStats()`'s learnt cost a texel).
 
 ---
 

@@ -164,6 +164,15 @@ public:
 
     /* The GPU time of the latest measured frame's images, ms; < 0 none measured yet */
     double gpuMs() const { return gpuMs_; }
+    /* The measured frames' totals since the last take (reset: start again), and each filter's GPU
+     * time per output texel (level 0's), learnt from the frames that used that filter alone */
+    struct GpuStats {
+        std::uint32_t frames = 0;           /* frames measured */
+        double msSum = 0.0, msMax = 0.0;
+        std::uint64_t jobs = 0, px = 0;     /* their images, and those images' level-0 texels */
+        double nsPerPx[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };   /* by Algo; < 0 not learnt yet */
+    };
+    GpuStats gpuStats(bool reset);
     std::uint64_t bytesHeld() const { return held_; }
 
     struct Impl;
@@ -173,6 +182,7 @@ private:
     std::unique_ptr<Impl> d_;
     Caps caps_;
     double gpuMs_ = -1.0;
+    GpuStats stats_;
     std::uint64_t held_ = 0;
 };
 

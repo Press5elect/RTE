@@ -162,4 +162,17 @@ double rte_vk_gpu_ms(const RteVk *v)
     return v->b->gpuMs();
 }
 
+void rte_vk_gpu_stats(RteVk *v, RteVkGpuStats *out, int reset)
+{
+    const rte::vk::Backend::GpuStats s = v->b->gpuStats(reset != 0);
+    out->frames = s.frames;
+    out->ms_sum = s.msSum;
+    out->ms_max = s.msMax;
+    out->jobs = s.jobs;
+    out->px = s.px;
+    for (int i = 0; i < 8; i++) {
+        out->ns_per_px[i] = s.nsPerPx[i];
+    }
+}
+
 } // extern "C"

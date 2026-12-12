@@ -742,6 +742,22 @@ void scenario(rte::Algo algo, unsigned factor, bool f16 = false)
     }
     idle();
     RT_EQ(hk.made, tex.size());
+    /* the GPU statistics: the ring's frames read (the GPU is idle), every image counted, the
+     * filter's cost a texel learnt (only one filter ran) */
+    if (be->caps().timestampBits) {
+        for (int k = 0; k < 8; k++) {
+            be->finishFrame(VK_NULL_HANDLE);
+        }
+        const rte::vk::Backend::GpuStats gs = be->gpuStats(true);
+        printf("test_backend: %s %ux: GPU statistics: %u frames measured, %llu images, %.2f Mpx, %.3f ms "
+               "(the longest %.3f), %.3f ns a texel\n", algo_name(algo), factor, gs.frames,
+               (unsigned long long)gs.jobs, (double)gs.px / 1.0e6, gs.msSum, gs.msMax,
+               gs.nsPerPx[(unsigned)algo]);
+        RT_EQ(gs.jobs, (uint64_t)tex.size());
+        RT_CHECK(gs.px > 0 && gs.msSum > 0.0 && gs.msMax <= gs.msSum);
+        RT_CHECK(gs.nsPerPx[(unsigned)algo] > 0.0);
+        RT_EQ(be->gpuStats(false).frames, 0u);
+    }
 
     /* each image against its reference */
     Diff filt, halved, bcw;
