@@ -82,6 +82,13 @@ This file claims none of it:
   `src/fsrcnn_weights.inc` (revision `6a4812c4ef1c4f5947d79beafa32a05a6eb4a94d`, each `.pb` file's
   SHA-256 checked by `tools/make-fsrcnn-weights.py`). The network itself is the FSRCNN paper's
   (Dong, Loy and Tang, ECCV 2016); RTE's code that runs it is RTE's own (below).
+- Real-ESRGAN's compact model realesr-general-x4v3 (Xintao Wang, BSD-3-Clause,
+  `licenses/Real-ESRGAN-LICENSE.txt`): its weights, rounded to half precision, in
+  `src/esr_weights.inc` (the v0.2.5.0 release file, SHA-256 checked by `tools/make-esr-weights.py`).
+  The network is Real-ESRGAN's SRVGGNetCompact; RTE's code that runs it (`src/reference_esr.cpp`,
+  the `esr_*` shaders) is RTE's own. Its CPU reference was checked against a numpy run
+  (`tools/make-esr-vectors.py`), and that against PyTorch's own SRVGGNetCompact once, by hand
+  (the largest difference 1.8e-6, away from the borders, where RTE pads as a texture samples).
 
 Used, not carried: the Vulkan headers come from the emulator that builds RTE (OGBox's
 `external/`, or `RTE_VULKAN_INCLUDE_DIR`); glslang compiles the shaders to SPIR-V; Mesa's lavapipe

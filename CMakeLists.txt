@@ -31,6 +31,7 @@ add_library(rte_core STATIC
     src/reference_bc.cpp
     src/reference_fsr.cpp
     src/reference_fsrcnn.cpp
+    src/reference_esr.cpp
     src/rte_c.cpp
     src/scaler.cpp
     src/scheduler.cpp
@@ -57,7 +58,7 @@ target_compile_options(rte_core PRIVATE
     $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>:-Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion>
     $<$<AND:$<BOOL:${RTE_WERROR}>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-Werror>)
 # The references round as written (rte/reference.h): no fused multiply-adds
-set_source_files_properties(src/reference.cpp src/reference_fsr.cpp src/reference_fsrcnn.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+set_source_files_properties(src/reference.cpp src/reference_fsr.cpp src/reference_fsrcnn.cpp src/reference_esr.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 
 # rte_vk: the Vulkan backend on the emulator's borrowed device (rte/vk.h, rte/rte_vk.h). Built with
 # VK_NO_PROTOTYPES: its functions come from the emulator's getInstanceProcAddr and deviceProc.

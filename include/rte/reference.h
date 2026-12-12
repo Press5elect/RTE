@@ -130,6 +130,34 @@ void fsrcnn_merge(const std::uint8_t *src, std::uint32_t w, std::uint32_t h, uns
 /* the whole filter, f 2, 3, 4 or 6 */
 void fsrcnn(const std::uint8_t *src, std::uint32_t w, std::uint32_t h, unsigned f, unsigned wrap, std::uint8_t *dst);
 
+/* esr: Real-ESRGAN's compact network, realesr-general-x4v3 (xinntao/Real-ESRGAN, BSD-3-Clause,
+ * licenses/Real-ESRGAN-LICENSE.txt), on the premultiplied RGB: 3x3 conv 3->64 and PReLU, 32 x
+ * (3x3 conv 64->64 and PReLU), 3x3 conv 64->48, pixel shuffle to 4x, plus the input each texel
+ * repeated 4 x 4. Each layer is padded as the texture samples: wrapping on an axis that wraps, the
+ * edge repeated on one that clamps. The weights are half precision (tools/make-esr-weights.py), the
+ * arithmetic 32 bits. Then esr_merge: the network's colour, resampled to the factor (4x as it is,
+ * 2x each 2 x 2 averaged, 6x Catmull-Rom at 1.5x), within [0, alpha] of edge_lanczos2's
+ * premultiplied result, whose alpha it keeps. tests/esr_vectors.h (numpy) checks esr_net. */
+constexpr unsigned kEsrFeat = 64, kEsrBody = 32, kEsrScale = 4;
+constexpr std::uint32_t kEsrL0Words = 9 * 3 * 32 + 64;           /* W, B, A pairs */
+constexpr std::uint32_t kEsrLayerWords = 9 * 64 * 32 + 64;
+constexpr std::uint32_t kEsrLastAt = kEsrL0Words + kEsrBody * kEsrLayerWords;
+constexpr std::uint32_t kEsrWords = kEsrLastAt + 9 * 64 * 24 + 24;
+/* the embedded words (half pairs, esr_weights.inc decoded once) */
+const std::vector<std::uint32_t> &esr_words();
+/* premultiplied RGB (w x h x 3) of an RGBA8 image */
+void esr_premul_rgb(const std::uint8_t *src, std::uint32_t w, std::uint32_t h, float *rgb);
+/* the network: rgb w x h x 3 -> out (4 w) x (4 h) x 3, not clamped */
+void esr_net(const float *rgb, std::uint32_t w, std::uint32_t h, unsigned wrap, float *out);
+/* the network's colour at the output texel (ox, oy) of factor f (2, 4 or 6), from net
+ * ((4 w) x (4 h) x 3) */
+void esr_sample(const float *net, std::uint32_t w, std::uint32_t h, unsigned f, unsigned wrap, std::uint32_t ox,
+                std::uint32_t oy, float rgb[3]);
+void esr_merge(const std::uint8_t *src, std::uint32_t w, std::uint32_t h, unsigned f, unsigned wrap,
+               const float *net, std::uint8_t *dst);
+/* the whole filter, f 2, 4 or 6 */
+void esr(const std::uint8_t *src, std::uint32_t w, std::uint32_t h, unsigned f, unsigned wrap, std::uint8_t *dst);
+
 } // namespace rte
 
 #endif

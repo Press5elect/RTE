@@ -62,6 +62,16 @@ FSRCNN_Tensorflow's trained FSRCNN models (x2, x3, x4)
   Convolutional Neural Network", ECCV 2016). The repository has no NOTICE file; its licence goes
   with every copy of the weights, in source and in binaries.
 
+Real-ESRGAN's trained compact model realesr-general-x4v3
+  Copyright (c) 2021, Xintao Wang (github.com/xinntao/Real-ESRGAN), BSD 3-Clause License:
+  licenses/Real-ESRGAN-LICENSE.txt.
+  In: src/esr_weights.inc (the release v0.2.5.0 file realesr-general-x4v3.pth, SHA-256
+  8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292, its weights rounded to half
+  precision by tools/make-esr-weights.py), and so in the library's binary. RTE's shaders and C++
+  that run the network (SRVGGNetCompact, as Real-ESRGAN's realesrgan/archs/srvgg_arch.py defines
+  it) are RTE's own. The licence's copyright notice, conditions and disclaimer go with every copy
+  of the weights, in source and in binaries.
+
 Third-party code, shaders or model weights added later are listed here with their licences, and
 keep their own notices.
 

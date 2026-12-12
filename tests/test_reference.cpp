@@ -18,6 +18,7 @@
 #include "rte/reference.h"
 #include "rte_test.h"
 #include "fsrcnn_vectors.h"
+#include "esr_vectors.h"
 
 #include <cmath>
 #include <cstring>
@@ -334,6 +335,39 @@ static void fsrcnn_properties()
     }
 }
 
+/* Real-ESRGAN's network against numpy's run of it (tests/esr_vectors.h, the same half weights,
+ * computed in doubles: tools/make-esr-vectors.py); a flat colour through the whole filter */
+static void esr_numpy()
+{
+    RT_EQ(rte::esr_words().size(), (size_t)rte::kEsrWords);
+    const uint32_t w = kEsrVecW, h = kEsrVecH;
+    std::vector<float> rgb(w * h * 3), o(w * h * 16 * 3);
+    rte::esr_premul_rgb(kEsrVecTexture, w, h, rgb.data());
+    rte::esr_net(rgb.data(), w, h, kEsrVecWrap, o.data());
+    double worst = 0.0;
+    for (size_t i = 0; i < o.size(); i++) {
+        worst = std::max(worst, (double)std::fabs(o[i] - kEsrVecOut[i]));
+    }
+    printf("esr against numpy: largest difference %.2e\n", worst);
+    RT_CHECK(worst < 1.0e-3);
+    static const uint8_t cols[3][4] = { { 200, 100, 50, 255 }, { 10, 20, 30, 128 }, { 128, 128, 128, 255 } };
+    for (unsigned c = 0; c < 3; c++) {
+        for (unsigned f = 2; f <= 6; f += 2) {
+            Img s = img(8, 8), d = img(8 * f, 8 * f);
+            for (uint32_t i = 0; i < 8 * 8; i++) {
+                std::memcpy(&s[4 * i], cols[c], 4);
+            }
+            rte::esr(s.data(), 8, 8, f, c & 1 ? 3 : 0, d.data());
+            int worst8 = 0;
+            for (uint32_t i = 0; i < 4 * 8 * f * 8 * f; i++) {
+                worst8 = std::max(worst8, std::abs((int)d[i] - (int)cols[c][i & 3]));
+            }
+            printf("esr solid colour %u at %ux: largest difference %d\n", c, f, worst8);
+            RT_CHECK(worst8 <= 4);   /* the model shifts a flat colour by up to 4 (measured) */
+        }
+    }
+}
+
 int main()
 {
     solid(rte::easu);
@@ -361,5 +395,6 @@ int main()
     lanczos3_ramp();
     fsrcnn_opencv();
     fsrcnn_properties();
+    esr_numpy();
     RT_DONE();
 }
