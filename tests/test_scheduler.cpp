@@ -25,6 +25,43 @@ struct Rec final : rte::Executor {
     double ns = -1.0, nsNet = -1.0;
     uint32_t nextNet = 7, begun = 0, steps = 0, cancelled = 0, beginOk = 1;
     uint32_t netLeft[64] = {};
+    /* bands: netWork records about `texels` (whole rows of 8), the last layer only with an object */
+    bool bands = false;
+    uint32_t netW = 0, netH = 0, row = 0, bandCalls = 0, lastId = rte::kNoObject;
+    bool netBands() override { return bands; }
+    uint32_t netWork(const rte::Job &j, uint32_t layers, uint64_t texels) override
+    {
+        if (!bands) {
+            return netStep(j.net, layers ? layers : 1);
+        }
+        bandCalls++;
+        uint32_t &left = netLeft[j.net];
+        const uint32_t rowsAll = (netH + 7) / 8;
+        uint64_t budget = texels;
+        bool any = false;
+        while (left) {
+            if (left == 1 && j.id == rte::kNoObject) {
+                break;                  /* the last layer reads the texture */
+            }
+            uint64_t fit = budget / (8ull * netW);
+            if (!fit && any) {
+                break;
+            }
+            fit = fit ? fit : 1;
+            const uint32_t rows = static_cast<uint32_t>(fit < rowsAll - row ? fit : rowsAll - row);
+            if (left == 1) {
+                lastId = j.id;
+            }
+            row += rows;
+            budget = budget > rows * 8ull * netW ? budget - rows * 8ull * netW : 0;
+            any = true;
+            if (row == rowsAll) {
+                row = 0;
+                left--;
+            }
+        }
+        return left;
+    }
     double nsPerPx(rte::Algo) override { return ns; }
     double nsPerNetUnit() override { return nsNet; }
     uint32_t netBegin(const rte::Job &) override
@@ -33,7 +70,8 @@ struct Rec final : rte::Executor {
             return 0;
         }
         begun++;
-        netLeft[nextNet] = rte::kNetBodyLayers;
+        netLeft[nextNet] = rte::kNetBodyLayers + (bands ? 1u : 0u);
+        row = 0;
         return nextNet++;
     }
     uint32_t netStep(uint32_t net, uint32_t layers) override
@@ -356,19 +394,28 @@ static void test_spread_esr()
     RT_EQ(s.stats().netTexels, 34u * 64 * 64);
     frames(s, x, 10, { 0 });
     RT_EQ(x.begun, 1);                          /* nothing more to do */
-    /* the texture changes while its network runs: let go */
+    /* the object changes while its network runs: the network goes on (it belongs to the edge
+     * filter's image of 0xD2, still in the cache), then waits for an object of those texels, and is
+     * let go after kNetWaitFrames without one */
     s.defined(1, 0xD2, tex(64, 64));
     frames(s, x, 60, { 1 });
     frames(s, x, 2, { 1 });
     RT_EQ(x.begun, 2);
     s.defined(1, 0xD3, tex(64, 64));
     frames(s, x, 1, { 1 });
+    RT_EQ(x.cancelled, 0);
+    const size_t madeD3 = x.made.size();
+    frames(s, x, static_cast<unsigned>(rte::kNetWaitFrames) - 1, { 1 });
+    RT_EQ(x.cancelled, 0);
+    RT_EQ(s.stats().upgraded, 1);
+    frames(s, x, 2, { 1 });
     RT_EQ(x.cancelled, 1);
     RT_EQ(s.stats().netCancelled, 1);
+    RT_CHECK(x.made.size() > madeD3);           /* (0xD3's edge filter's image, meanwhile) */
     /* over kNetMaxTexels: the edge filter's image stays, no network */
     const size_t before = x.made.size();
     const uint32_t begun = x.begun;
-    s.defined(2, 0xD4, tex(1024, 512));
+    s.defined(2, 0xD4, tex(2048, 1024));
     frames(s, x, 70, { 2 });
     RT_EQ(x.made.size(), before + 1);           /* the edge filter's */
     RT_EQ(x.begun, begun);
@@ -382,6 +429,39 @@ static void test_spread_esr()
     RT_EQ(r.touched(0, 0), 0);
 }
 
+/* A network outlives its object: PCSX2's hash cache lets an unused texture go and makes it again
+ * (another object, the same texels); in row bands, the last layer waits for an object */
+static void test_spread_esr_object_gone()
+{
+    rte::TextureScheduler s(spreadCfg(rte::Algo::Esr), 8);
+    Rec x;
+    x.bands = true;
+    x.netW = 64;
+    x.netH = 64;
+    x.nsNet = 1000.0;                           /* 2 ms: 2000 layer texels a frame, 3 bands of 8 rows */
+    s.defined(0, 0xE1, tex(64, 64));
+    frames(s, x, 61, { 0 });
+    RT_EQ(x.begun, 1);
+    frames(s, x, 10, { 0 });
+    RT_EQ(x.bandCalls, 10u);
+    RT_EQ(x.netLeft[7], 33u - 3u);              /* 30 bands of 8: 3 layers and 6 bands */
+    s.released(0);                              /* the object goes, its texels' image stays */
+    frames(s, x, 200, {});
+    RT_EQ(x.cancelled, 0);
+    RT_EQ(x.lastId, rte::kNoObject);            /* the last layer not begun without an object */
+    RT_EQ(s.stats().upgraded, 0);
+    s.defined(3, 0xE1, tex(64, 64));            /* the same texels again: the edge image at once */
+    RT_EQ(s.touched(3, 0), 0);
+    frames(s, x, 4, { 3 });
+    RT_EQ(x.lastId, 3);
+    RT_EQ(s.stats().upgraded, 1);
+    RT_EQ(x.made.size(), 2);
+    RT_EQ((int)x.made[1].plan.algo, (int)rte::Algo::Esr);
+    RT_EQ(x.made[1].id, 3);
+    RT_EQ(s.touched(3, 0), 1);
+    RT_EQ(x.cancelled, 0);
+}
+
 int main()
 {
     test_stable_then_made();
@@ -393,5 +473,6 @@ int main()
     test_spread_fsrcnn();
     test_spread_budget();
     test_spread_esr();
+    test_spread_esr_object_gone();
     RT_DONE();
 }

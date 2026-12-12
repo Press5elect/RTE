@@ -195,7 +195,9 @@ int TextureScheduler::replace(Executor &x, std::uint32_t id, std::uint32_t old, 
     job.id = id;
     job.key = t.key;
     job.entry = static_cast<std::uint32_t>(e);
-    job.wrap = ~static_cast<std::uint32_t>(t.clamp) & 3u;
+    if (!job.net) {                     /* (a network keeps the wrap it was begun with) */
+        job.wrap = ~static_cast<std::uint32_t>(t.clamp) & 3u;
+    }
     if (!x.make(job)) {
         return 0;
     }
@@ -268,39 +270,66 @@ void TextureScheduler::netCancel(Executor &x)
     st_.netCancelled++;
 }
 
+int TextureScheduler::netOwner() const
+{
+    for (std::uint32_t id = 0; id < reg_.capacity(); id++) {
+        const TextureState &t = reg_.at(id);
+        if (t.live && t.key == net_.key && t.desc.w == net_.w && t.desc.h == net_.h) {
+            return static_cast<int>(id);
+        }
+    }
+    return -1;
+}
+
 bool TextureScheduler::esrStep(Executor &x)
 {
     const double known = x.nsPerNetUnit(), ns = known > 0.0 ? known : 25.0;
     const double left = static_cast<double>(cfg_.spreadMs) * 1.0e6;
     if (net_.handle) {
-        const bool valid = reg_.valid(net_.id);
-        TextureState *t = valid ? &reg_.at(net_.id) : nullptr;
+        /* the network goes on while its edge-filter image does (whatever became of its object) */
         const CacheEntry &c = cache_.entry(net_.entry);
-        if (!t || !t->live || t->key != net_.key || t->link != net_.entry + 1 || t->linkGen != net_.gen ||
-            !fast_[net_.entry] || c.key != net_.key || c.gen != net_.gen || t->desc.w != net_.w ||
-            t->desc.h != net_.h) {
+        if (!fast_[net_.entry] || c.key != net_.key || c.gen != net_.gen) {
             netCancel(x);
             return false;
         }
-        const double layer = static_cast<double>(net_.w) * net_.h * ns;
-        std::uint32_t n = static_cast<std::uint32_t>(left / layer);
-        if (!n) {                       /* one layer over the budget: alone, at most every 4 frames */
-            if (frame_ - bigAt_ < 4) {
-                return false;
-            }
-            bigAt_ = frame_;
-            n = 1;
+        const int owner = netOwner();
+        if (owner >= 0) {
+            net_.id = static_cast<std::uint32_t>(owner);
+            net_.seen = frame_;
+        } else if (frame_ - net_.seen > kNetWaitFrames) {
+            netCancel(x);               /* its texels are not drawn any more */
+            return false;
         }
         if (net_.left) {
+            const double layer = static_cast<double>(net_.w) * net_.h * ns;
+            std::uint32_t n = static_cast<std::uint32_t>(left / layer);
+            const bool bands = x.netBands();
+            if (!n && !bands) {         /* one layer over the budget: alone, at most every 4 frames */
+                if (frame_ - bigAt_ < 4) {
+                    return false;
+                }
+                bigAt_ = frame_;
+                n = 1;
+            }
             if (!x.canMake()) {
                 return false;           /* (the adapter's moment to record: not now) */
             }
+            Job job;
+            job.id = owner >= 0 ? static_cast<std::uint32_t>(owner) : kNoObject;
+            job.key = net_.key;
+            job.entry = net_.entry;
+            job.wrap = net_.wrap;
+            job.net = net_.handle;
             const std::uint32_t before = net_.left;
-            net_.left = x.netStep(net_.handle, n);
-            st_.netTexels += static_cast<std::uint64_t>(before - net_.left) * net_.w * net_.h;
-            return net_.left != before;
+            net_.left = x.netWork(job, n, static_cast<std::uint64_t>(left / ns));
+            st_.netTexels += static_cast<std::uint64_t>(before > net_.left ? before - net_.left : 0) * net_.w * net_.h;
+            return net_.left != before || bands;
         }
-        Job job;                        /* the last layer and the image */
+        if (owner < 0) {
+            return false;               /* the image waits for an object of its texels */
+        }
+        TextureState *t = &reg_.at(net_.id);
+        Job job;                        /* the image (and the last layer, if the executor left it) */
         const Pressure pr{ cache_.budget(), cache_.bytes() };
         if (!choose(t->desc, cfg_, pr, &job.plan)) {
             fast_[net_.entry] = 0;
@@ -308,6 +337,7 @@ bool TextureScheduler::esrStep(Executor &x)
             return false;
         }
         job.net = net_.handle;
+        job.wrap = net_.wrap;
         const int r = replace(x, net_.id, net_.entry, job);
         if (r < 0) {
             return false;               /* no room this frame: the network waits */
@@ -358,7 +388,9 @@ bool TextureScheduler::esrStep(Executor &x)
         net_.key = t.key;
         net_.w = t.desc.w;
         net_.h = t.desc.h;
-        net_.left = kNetBodyLayers;
+        net_.left = kNetBodyLayers + (x.netBands() ? 1u : 0u);   /* (the last layer too, in bands) */
+        net_.wrap = job.wrap;
+        net_.seen = frame_;
         st_.netBegun++;
         st_.netTexels += static_cast<std::uint64_t>(t.desc.w) * t.desc.h;
         return true;

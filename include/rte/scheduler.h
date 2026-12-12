@@ -31,10 +31,13 @@
  * executor's learnt cost (nsPerPx, nsPerNetUnit; 4 ns a texel and 25 ns a layer and source texel
  * until learnt), one job over that budget at most every 4 frames. The new image goes in a new
  * entry; the edge filter's entry is then dropped (Executor::evicted) and every object of those
- * texels linked to the new one. Esr runs one network at a time: netBegin (its first layer), netStep
- * (its body layers, as many as fit) in later frames, and make with the finished network; a network
- * whose object, texels or edge-filter image changed meanwhile is let go (netCancel). An upgrade
- * that cannot be made leaves the edge filter's image.
+ * texels linked to the new one. Esr runs one network at a time: netBegin (its first layer), netWork
+ * (its layers, as many as fit, in row bands where the executor can) in later frames, and make with
+ * the finished network. A network belongs to its edge-filter image (the cache entry), not to the
+ * object it began from: an emulator's object may go and come back (PCSX2's hash cache lets an
+ * unused texture go after 30 frames) while the network goes on; it is let go when that image
+ * goes, or when no object of its texels is live for kNetWaitFrames. An upgrade that cannot be
+ * made leaves the edge filter's image.
  */
 #ifndef RTE_SCHEDULER_H
 #define RTE_SCHEDULER_H
@@ -60,10 +63,14 @@ struct Job {
     std::uint32_t net = 0;      /* Esr spread: the network netStep finished for this source (0: none) */
 };
 
-/* Esr: the largest source a network is begun for (= vk::kEsrMaxTexels: its activations, 64 MiB),
- * and its body's layers (rte/reference.h kEsrBody) */
-constexpr std::uint64_t kNetMaxTexels = 512u * 512u;
+/* Esr: the largest source a network is begun for (= vk::kEsrMaxTexels: its activations, 256 MiB;
+ * the executor refuses what it cannot run), and its body's layers (rte/reference.h kEsrBody) */
+constexpr std::uint64_t kNetMaxTexels = 1024u * 1024u;
 constexpr std::uint32_t kNetBodyLayers = 32;
+/* Job::id when no object of the job's texels is live */
+constexpr std::uint32_t kNoObject = 0xFFFFFFFFu;
+/* Esr: frames a network waits for an object of its texels before it is let go */
+constexpr std::uint64_t kNetWaitFrames = 600;
 
 /* The adapter's GPU side, called from frameEnd */
 class Executor {
@@ -87,6 +94,15 @@ public:
     virtual std::uint32_t netBegin(const Job &) { return 0; }
     /* Record up to layers more of its body: the layers left (0: ready for make with job.net) */
     virtual std::uint32_t netStep(std::uint32_t, std::uint32_t) { return 0; }
+    /* Record about texels more layer texels of job.net (or `layers` whole layers): the layers left.
+     * job.id: an object of its texels (kNoObject: none live now; the last layer, which reads the
+     * texture, waits for one). The default: netStep's whole layers */
+    virtual std::uint32_t netWork(const Job &job, std::uint32_t layers, std::uint64_t)
+    {
+        return netStep(job.net, layers ? layers : 1);
+    }
+    /* Whether netWork records part of a layer (at least one band, any budget) */
+    virtual bool netBands() { return false; }
     virtual void netCancel(std::uint32_t) {}
 };
 
@@ -121,6 +137,7 @@ private:
     void evicted(Executor &x, std::uint32_t e);
     bool upgrades(Executor &x);
     bool esrStep(Executor &x);
+    int netOwner() const;               /* a live object of the network's texels and size, -1 none */
     void netCancel(Executor &x);
 
     Config cfg_;
@@ -133,7 +150,8 @@ private:
     std::uint64_t bigAt_ = 0;           /* the frame of the last job over the spread budget */
     struct Net {
         std::uint32_t handle = 0;       /* the executor's network (0: none in flight) */
-        std::uint32_t id = 0, entry = 0, gen = 0, w = 0, h = 0, left = 0;
+        std::uint32_t id = 0, entry = 0, gen = 0, w = 0, h = 0, left = 0, wrap = 0;
+        std::uint64_t seen = 0;         /* the last frame an object of its texels was live */
         Key key = 0;
     } net_;
 };

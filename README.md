@@ -171,8 +171,9 @@ within 2e-6 when it was made. On lavapipe, the GPU's result, compared as colour 
 most 1 in 255 off the reference at 2x, 4x and 6x, in 2% of the bytes; BC blocks made from it are
 within 0.02% as close to the texels as the reference's. Like the original model, a flat colour
 comes back up to 4 in 255 off. The device needs `R16G16B16A16_SFLOAT` storage images and 12.8 KB of
-shared memory (`Caps::esr`). Sources over 512 x 512 texels are refused (their activations would
-take 64 MiB). It has not been run on a console.
+shared memory (`Caps::esr`). In one recording, sources over 512 x 512 texels are refused (their
+activations would take 64 MiB); a network in steps takes sources up to 1024 x 1024 (256 MiB, one
+network at a time) where the device has `vkCmdDispatchBase` (`Caps::esrBands`, below).
 
 The network is too heavy for one frame, so it can be spread over several: `netBegin`
 (`rte_vk_net_begin`) records its first layer and keeps its activations, `netStep` records up to a
@@ -184,6 +185,17 @@ same before the last call or cancels. `gpuStats()` learns one layer's GPU time p
 many layers fit its budget. The backend test makes an image in 7 frames of 5 layers and gets the
 same bytes as in one recording.
 
+`netWork` does the same in row bands of 8 texels where the device has `vkCmdDispatchBase` (Vulkan
+1.1; `Caps::esrBands`, logged): it records about as many layer texels as it is given, at least one
+band, so a 1024 x 1024 texture's layer (about 15 ms on the console by its first measurements) is
+split over frames instead of taking one alone. It also records the last layer, into the network's
+own colour image, when given the source (the last layer reads the texture again), so `make` then
+records only the image's passes. The backend test runs a network in 33 frames of bands and gets the
+same bytes as in one recording. The cost a layer texel is learnt only from frames that stepped
+networks of 256 Ki layer texels or more, weighted by their size: a frame's timestamps also take in
+the end of the game's work before RTE's, which made small steps read up to 1900 ns where large
+ones read 13 to 20 (a console log, 2026-12-12).
+
 ### Spreading the networks over frames (`Config::spread`)
 
 `TextureScheduler` can do this itself, as OGBox's core does with its own cache: with
@@ -193,10 +205,14 @@ textures sampled lately with the network, within `Config::spreadMs` of GPU time 
 default, 0.5 to 8) by the executor's learnt costs (`nsPerPx`, `nsPerNetUnit`; 4 ns a texel and 25
 ns a layer and source texel until learnt), one job over that budget at most every 4 frames.
 FSRCNN's image is made in one go; Esr runs one network at a time, its first layer, then its body
-layers as many as fit, then its last layer and the image. The new image goes in a new cache entry,
-the edge filter's entry is then dropped through `Executor::evicted`, and every object with those
-texels samples the new one. A network whose texture, texels or edge-filter image changed meanwhile
-is let go. `BackendExecutor` provides the costs and the network calls from the backend;
+layers as many as fit (in bands where the executor can: `Executor::netWork`, `netBands`), then its
+last layer and the image. The new image goes in a new cache entry, the edge filter's entry is then
+dropped through `Executor::evicted`, and every object with those texels samples the new one. A
+network belongs to its edge-filter image, not to the object it began from: an emulator's object
+may go and come back with the same texels (PCSX2's hash cache lets an unused texture go after 30
+frames, which let go every network after the first minutes of a game in a console log) while the
+network goes on; the last layer and the image wait for an object of those texels, and the network
+is let go when its edge-filter image goes or no such object is live for `kNetWaitFrames` (600). `BackendExecutor` provides the costs and the network calls from the backend;
 `Executor::canMake` is asked before each image and each network step, so an adapter can end its
 own render pass there. The scheduler test checks the order, the budget and the cancelling with a
 recording executor; the backend test runs FSRCNN and Real-ESRGAN spread at 4x on the GPU and

@@ -1045,6 +1045,33 @@ void esr_steps()
     });
     be->netCancel(net2);
     RT_EQ(be->netStep(VK_NULL_HANDLE, net2, 1), 0u);
+    idle();                             /* (cancelled between frames: retired into the next frame's slot) */
+    /* in row bands (Caps::esrBands): about 3 bands a frame, the last layer only with the source */
+    uint32_t net3 = 0, bandFrames = 0;
+    uint64_t bandUnits = 0;
+    const uint32_t rowsAll = (t.h + 7) / 8;
+    if (be->caps().esrBands) {
+        frame([&](VkCommandBuffer cb) { net3 = be->netBegin(cb, src, job.wrap); });
+        RT_CHECK(net3 != 0);
+        left = 33;
+        while (left > 1 && bandFrames < 400) {
+            frame([&](VkCommandBuffer cb) { left = be->netWork(cb, net3, 3ull * t.w * 8, nullptr); });
+            bandFrames++;
+        }
+        RT_EQ(left, 1u);                /* the body done; the last layer waits for the source */
+        frame([&](VkCommandBuffer cb) { RT_EQ(be->netWork(cb, net3, 3ull * t.w * 8, nullptr), 1u); });
+        while (left && bandFrames < 800) {
+            frame([&](VkCommandBuffer cb) { left = be->netWork(cb, net3, 3ull * t.w * 8, &src); });
+            bandFrames++;
+        }
+        RT_EQ(left, 0u);
+        RT_EQ(bandFrames, 33u * ((rowsAll + 2) / 3));
+        bandUnits = (uint64_t)t.w * t.h + 33ull * rowsAll * 8 * t.w;
+        job.entry = 3;
+        frame([&](VkCommandBuffer cb) { RT_CHECK(be->make(cb, job, src, net3)); });
+    } else {
+        printf("test_backend: esr in bands skipped: no vkCmdDispatchBase\n");
+    }
     idle();
     const rte::vk::EntryImage *a = be->entry(0), *b = be->entry(1);
     RT_CHECK(a && b && !be->entry(2));
@@ -1058,6 +1085,16 @@ void esr_steps()
         printf("test_backend: esr in %u steps: the same bytes as in one recording: %s; against the reference: "
                "largest %d (colour times alpha)\n", steps, ba[0] == bb[0] ? "yes" : "no", d.worst);
         RT_CHECK(d.worst <= kEsrTol);
+        const rte::vk::EntryImage *c3 = be->entry(3);
+        if (be->caps().esrBands) {
+            RT_CHECK(c3 != nullptr);
+            if (c3) {
+                const auto bc3 = read_back(*c3, job.plan.w, job.plan.h, 1);
+                printf("test_backend: esr in %u frames of row bands: the same bytes as in one recording: %s\n",
+                       bandFrames, bc3[0] == ba[0] ? "yes" : "no");
+                RT_CHECK(bc3[0] == ba[0]);
+            }
+        }
     }
     if (be->caps().timestampBits) {
         for (int k = 0; k < 8; k++) {
@@ -1066,8 +1103,9 @@ void esr_steps()
         const rte::vk::Backend::GpuStats gs = be->gpuStats(true);
         printf("test_backend: esr in steps: %llu layer texels, %.1f ns a layer and source texel\n",
                (unsigned long long)gs.netUnits, gs.nsPerNetUnit);
-        RT_EQ(gs.netUnits, (uint64_t)t.w * t.h * (33 + 33 + 4));
-        RT_CHECK(gs.nsPerNetUnit > 0.0);
+        RT_EQ(gs.netUnits, (uint64_t)t.w * t.h * (33 + 33 + 4) + bandUnits);
+        /* learnt only from steps of 256 Ki layer texels and more (5 layers here) */
+        RT_CHECK((gs.nsPerNetUnit > 0.0) == ((uint64_t)t.w * t.h * 5 >= 256u * 1024u));
     }
     be.reset();
     free_tex(t);

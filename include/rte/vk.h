@@ -46,7 +46,8 @@
  * Esr (Real-ESRGAN's compact network, rte/reference.h esr): esr_first, 32 esr layers and esr_last
  * once at 4x (activations in a buffer of w h 256 bytes, the colour in an rgba16f image 4w x 4h),
  * then esr_merge for each level the filter makes; its weights' upload as Fsrcnn's. canMake refuses
- * a source over kEsrMaxTexels (its temporary memory) and Caps::esr false.
+ * a source over kEsrWholeTexels (its temporary memory; a finished network's up to kEsrMaxTexels)
+ * and Caps::esr false.
  *
  * One thread (the emulator's render thread) calls everything.
  */
@@ -64,8 +65,11 @@
 namespace rte {
 namespace vk {
 
-/* Esr: the largest source, in texels (its activations: 64 MiB) */
-constexpr std::uint64_t kEsrMaxTexels = 512u * 512u;
+/* Esr: the largest source of a network in steps over row bands (netWork with Caps::esrBands; its
+ * activations 256 MiB), and of a network in one recording (make without a network, or netStep's
+ * whole layers: 64 MiB) */
+constexpr std::uint64_t kEsrMaxTexels = 1024u * 1024u;
+constexpr std::uint64_t kEsrWholeTexels = 512u * 512u;
 
 /* Handles for the emulator to destroy once the GPU has finished every submission recorded so
  * far: each that is not VK_NULL_HANDLE (a view before its image, memory after its image or
@@ -118,6 +122,9 @@ struct Caps {
     bool shaderFloat16 = false, shaderInt8 = false;
     bool esr = false;                       /* Esr: R16G16B16A16_SFLOAT storage + sampled, its shared
                                                memory, vkCmdUpdateBuffer and its weights' buffer */
+    bool esrBands = false;                  /* vkCmdDispatchBase (Vulkan 1.1, or VK_KHR_device_group):
+                                               netWork records a layer in row bands, sources up to
+                                               kEsrMaxTexels (else whole layers, kEsrWholeTexels) */
     bool fsrcnn16 = false;                  /* Fsrcnn runs fsrcnn16.comp: Host::float16, shaderFloat16 and
                                                its shared memory (else fsrcnn.comp, the same result
                                                within 1 or 2 in 255) */
@@ -176,6 +183,14 @@ public:
      * it is the same before make, or cancels. */
     std::uint32_t netBegin(VkCommandBuffer cb, const Source &src, unsigned wrap);
     std::uint32_t netStep(VkCommandBuffer cb, std::uint32_t net, std::uint32_t layers);
+    /* The same in row bands of 8 texels (Caps::esrBands): records layers, and the last one into the
+     * network's own 4x colour image when src is given (its residual; the source netBegin had),
+     * until about `texels` layer texels are recorded, at least one band; returns the layers left,
+     * the last included and a partly recorded one counted (0: ready for make, which then records
+     * only the image's passes). Without Caps::esrBands: netStep's whole layers, max(1, texels /
+     * (w h)) of them, the last left to make. A source over kEsrWholeTexels is begun only with
+     * Caps::esrBands. */
+    std::uint32_t netWork(VkCommandBuffer cb, std::uint32_t net, std::uint64_t texels, const Source *src);
     void netCancel(std::uint32_t net);
     /* The entry's image goes (TextureScheduler's eviction): retired */
     void evict(std::uint32_t entry);
@@ -230,6 +245,8 @@ public:
     double nsPerNetUnit() override;
     std::uint32_t netBegin(const Job &job) override;
     std::uint32_t netStep(std::uint32_t net, std::uint32_t layers) override;
+    std::uint32_t netWork(const Job &job, std::uint32_t layers, std::uint64_t texels) override;
+    bool netBands() override;
     void netCancel(std::uint32_t net) override;
 
 private:
