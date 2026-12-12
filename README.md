@@ -53,7 +53,7 @@ GPU work 0.01-2.17 ms in a 10 s report, up to 2047 MiB held, every image let go 
 | TextureCache | `rte/cache.h` | Images by key within a byte budget, least recently sampled out first, with generations |
 | TextureRegistry, TextureScheduler | `rte/registry.h`, `rte/scheduler.h` | When an image is made and which image a texture samples |
 | RTEStats | `rte/stats.h` | The counters for the emulator's log line |
-| References | `rte/reference.h` | Each shader's CPU reference: OGBox's edge-directed Lanczos-2, Lanczos-3, EASU, EASU + RCAS, FSRCNN, OGBox's BC1/BC2/BC3 encoder |
+| References | `rte/reference.h` | Each shader's CPU reference: OGBox's edge-directed Lanczos-2, Lanczos-3, EASU, EASU + RCAS, FSRCNN, Real-ESRGAN's compact network, OGBox's BC1/BC2/BC3 encoder |
 | Shaders | `rte/shaders.h` | The compute shaders as SPIR-V words, their bindings and push constants |
 | Vulkan backend | `rte/vk.h` | Makes the images in the emulator's command buffer, on its device (`rte_vk`, below) |
 | C interface | `rte/rte_c.h`, `rte/rte_vk.h` | All of the above for adapters written in C (OGBox's renderer) |
@@ -84,6 +84,8 @@ buffer between its own passes.
 | `easu_premul` + `rcas` | EASU, then AMD FSR1 RCAS on premultiplied RGBA |
 | `fsrcnn` | The FSRCNN network on a texture's luma, one fused pass (below) |
 | `fsrcnn_merge` | The edge-directed filter's colour and alpha with FSRCNN's luma |
+| `esr_first`, `esr`, `esr_last` | Real-ESRGAN's compact network, one layer a dispatch (below) |
+| `esr_merge` | Its colour at the factor, with the edge-directed filter's alpha |
 | `bc_encode` | OGBox's BC1/BC2/BC3 encoder, so an upscaled DXT texture stays DXT |
 | `copy_level` | Copies one of the game's own levels through the emulator's view (its swizzle kept) |
 
@@ -139,6 +141,37 @@ choice and off by default.
 The GPU test (`-DRTE_GPU_TESTS=ON`) runs every shader on a Vulkan device and compares the results
 with the CPU references. On lavapipe (Mesa main), the float filters' largest difference is 1 in
 255, in at most 0.01% of the bytes (FSRCNN: 0.002%); the block encoder gives the same words bit for bit.
+
+### Real-ESRGAN
+
+`Algo::Esr` (`esr` by name) is a larger trained network: Real-ESRGAN's compact model
+(SRVGGNetCompact) with its released weights `realesr-general-x4v3` (xinntao/Real-ESRGAN,
+BSD-3-Clause; `NOTICE`). It works on colour, not only luma, and was trained to undo blur, noise and
+JPEG compression as well as low resolution (its paper's degradation model). It is 34 layers of 3 x 3 convolutions, 64 channels wide,
+and costs about 1.2 million multiply-adds a source texel, about 100 times FSRCNN's. The weights
+are embedded as half-precision pairs (`src/esr_weights.inc`, 2.4 MB of words, made by
+`tools/make-esr-weights.py` from the release file, checked by its SHA-256).
+
+- The input is the texture's premultiplied RGB. Each layer pads the way the texture samples
+  (wrapped on an axis that wraps, the edge repeated on one that clamps), where the original pads
+  with zeros: a tiling texture stays seamless.
+- `esr_first`, 32 `esr` layers and `esr_last` run once at 4x, one dispatch a layer with a barrier
+  between them. The activations are half-precision pairs in a buffer (256 bytes a source texel);
+  the arithmetic is fp32, so `shaderFloat16` is not needed. An 8 x 8 workgroup keeps its tile and
+  border (10 x 10 texels, 12.8 KB) in shared memory and each invocation computes all 64 outputs of
+  its texel, so every weight is read by all 64 at once.
+- `esr_last` applies the pixel shuffle and adds the input, into an rgba16f image at 4x.
+- `esr_merge` resamples that to the factor (4x as it is, 2x by a 2 x 2 average, 6x by Catmull-Rom),
+  keeps each colour within [0, alpha] of the edge-directed filter's result, and takes its alpha.
+
+The CPU reference (`rte::esr`) matches a NumPy implementation within 4e-6 (`tests/esr_vectors.h`,
+made by `tools/make-esr-vectors.py`), which in turn matched PyTorch's run of the same network
+within 2e-6 when it was made. On lavapipe, the GPU's result, compared as colour times alpha, is at
+most 1 in 255 off the reference at 2x, 4x and 6x, in 2% of the bytes; BC blocks made from it are
+within 0.02% as close to the texels as the reference's. Like the original model, a flat colour
+comes back up to 4 in 255 off. The device needs `R16G16B16A16_SFLOAT` storage images and 12.8 KB of
+shared memory (`Caps::esr`). Sources over 512 x 512 texels are refused (their activations would
+take 64 MiB). It has not been run on a console.
 
 ### The Vulkan backend
 
@@ -200,9 +233,10 @@ stays the default.
 FSRCNN ran on the console in OGBox test builds GP and IL (IL: 6x, 220 images, none fell back,
 59.9 fps once loaded), and in half precision in IM: in the same start, frames over 33 ms while an
 area loaded fell from 9 to 1 and the longest from 61.5 to 38.7 ms, so OGBox makes Half its default.
-Coming next: spreading FSRCNN's work over frames (an edge-filtered image first, FSRCNN's later in
-its place, within a GPU-time budget learnt from `gpuStats()`), then other apps' adapters as they
-are wanted.
+OGBox's test build IN spread FSRCNN's work over frames (an edge-filtered image first, FSRCNN's
+later in its place, within a GPU-time budget learnt from `gpuStats()`): no refresh was skipped after
+the game's first 2 s, against 33 with every image made at once. Coming next: Real-ESRGAN's layers
+spread over frames the same way (it is too heavy for one frame), then a console run.
 
 ## Building and testing
 

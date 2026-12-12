@@ -43,6 +43,7 @@ enum class Algo : std::uint8_t {
     Easu = 2,         /* AMD FSR1 EASU for textures (alpha-aware) */
     EasuRcas = 3,     /* EASU, then AMD FSR1 RCAS on premultiplied RGBA (Config::sharpnessStops) */
     Fsrcnn = 4,       /* FSRCNN on the luma, EdgeLanczos2 for colour and alpha (rte/reference.h fsrcnn) */
+    Esr = 5,          /* Real-ESRGAN's compact network for colour, EdgeLanczos2's alpha (rte/reference.h esr) */
 };
 
 /* A texture as the adapter describes it */

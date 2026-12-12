@@ -94,6 +94,10 @@ struct Backend::Impl {
     VkDeviceMemory fsrMem = VK_NULL_HANDLE;
     std::vector<float> fsrData;
     bool fsrUploaded = false;
+    /* Real-ESRGAN: its weights (rte::esr_words), uploaded the same way */
+    VkBuffer esrBuf = VK_NULL_HANDLE;
+    VkDeviceMemory esrMem = VK_NULL_HANDLE;
+    bool esrUploaded = false;
     /* the frame's state */
     bool began = false;
     std::uint64_t frame = 0;
@@ -240,7 +244,7 @@ struct Backend::Impl {
     {
         const VkDescriptorPoolSize ps[3] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kPoolSets },
                                              { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kPoolSets },
-                                             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kPoolSets } };
+                                             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kPoolSets } };
         VkDescriptorPoolCreateInfo pi{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         pi.maxSets = kPoolSets;
         pi.poolSizeCount = 3;
@@ -249,16 +253,16 @@ struct Backend::Impl {
     }
 
     void write(VkDescriptorSet s, ShaderId id, VkImageView src, VkImageLayout srcLayout, VkImageView dst,
-               VkImageView orig, VkBuffer buf, VkDeviceSize off, VkDeviceSize range) const
+               VkImageView orig, VkBuffer buf, VkDeviceSize off, VkDeviceSize range, VkBuffer acts = VK_NULL_HANDLE) const
     {
         const std::uint32_t used = shader_info(id).bindings;
         const VkDescriptorImageInfo ii[3] = { { sampler, src, srcLayout },
                                               { VK_NULL_HANDLE, dst, VK_IMAGE_LAYOUT_GENERAL },
                                               { sampler, orig, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } };
-        const VkDescriptorBufferInfo bi{ buf, off, range };
-        VkWriteDescriptorSet w[4];
+        const VkDescriptorBufferInfo bi{ buf, off, range }, ai{ acts, 0, VK_WHOLE_SIZE };
+        VkWriteDescriptorSet w[5];
         std::uint32_t n = 0;
-        for (std::uint32_t b = 0; b < 4; b++) {
+        for (std::uint32_t b = 0; b < 5; b++) {
             if (!(used & (1u << b))) {
                 continue;
             }
@@ -266,9 +270,9 @@ struct Backend::Impl {
             w[n].dstSet = s;
             w[n].dstBinding = b;
             w[n].descriptorCount = 1;
-            if (b == 3) {
+            if (b >= 3) {
                 w[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-                w[n].pBufferInfo = &bi;
+                w[n].pBufferInfo = b == 3 ? &bi : &ai;
             } else {
                 w[n].descriptorType =
                     b == 1 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -286,7 +290,8 @@ struct Backend::Impl {
         f.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout[i], 0, 1, &s, 0, nullptr);
         f.vkCmdPushConstants(cb, layout[i], VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
         const std::uint32_t L = kShaderLocalSize;
-        const bool tiles = id == ShaderId::Fsrcnn || id == ShaderId::Fsrcnn16; /* a workgroup an 8 x 8 tile */
+        const bool tiles = id == ShaderId::Fsrcnn || id == ShaderId::Fsrcnn16 || id == ShaderId::EsrFirst ||
+                           id == ShaderId::Esr || id == ShaderId::EsrLast; /* a workgroup an 8 x 8 input tile */
         const std::uint32_t gw = tiles ? p.srcW : p.dstW, gh = tiles ? p.srcH : p.dstH;
         f.vkCmdDispatch(cb, (gw + L - 1) / L, (gh + L - 1) / L, 1);
     }
@@ -469,6 +474,7 @@ std::unique_ptr<Backend> Backend::create(const Host &h, std::uint32_t entries, f
                has(VK_FORMAT_R32_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
     c.fsrcnn16 = c.fsrcnn && h.float16 && c.shaderFloat16 &&
                  shader_info(ShaderId::Fsrcnn16).shared <= c.maxComputeSharedMemorySize;
+    c.esr = d.cmdUpdateBuffer && c.storageRgba16f && shader_info(ShaderId::Esr).shared <= c.maxComputeSharedMemorySize;
     vkGetPhysicalDeviceMemoryProperties(h.physicalDevice, &d.mem);
     if (c.timestampBits) {
         d.tsMask = c.timestampBits >= 64 ? ~0ull : (1ull << c.timestampBits) - 1;
@@ -483,8 +489,9 @@ std::unique_ptr<Backend> Backend::create(const Host &h, std::uint32_t entries, f
     if (d.f.vkCreateSampler(h.device, &sc, nullptr, &d.sampler) != VK_SUCCESS) {
         return fail("vkCreateSampler");
     }
-    const VkDescriptorType types[4] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER };
+    const VkDescriptorType types[5] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER };
     for (unsigned i = 0; i < (unsigned)ShaderId::Count; i++) {
         const ShaderInfo &si = shader_info((ShaderId)i);
         if ((i == (unsigned)ShaderId::Fsrcnn || i == (unsigned)ShaderId::FsrcnnMerge) && !c.fsrcnn) {
@@ -493,9 +500,12 @@ std::unique_ptr<Backend> Backend::create(const Host &h, std::uint32_t entries, f
         if (i == (unsigned)ShaderId::Fsrcnn16 && !c.fsrcnn16) {
             continue;                   /* (fsrcnn.comp instead) */
         }
-        VkDescriptorSetLayoutBinding lb[4];
+        if (i >= (unsigned)ShaderId::EsrFirst && i <= (unsigned)ShaderId::EsrMerge && !c.esr) {
+            continue;
+        }
+        VkDescriptorSetLayoutBinding lb[5];
         std::uint32_t n = 0;
-        for (std::uint32_t k = 0; k < 4; k++) {
+        for (std::uint32_t k = 0; k < 5; k++) {
             if (si.bindings & (1u << k)) {
                 lb[n++] = VkDescriptorSetLayoutBinding{ k, types[k], 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
             }
@@ -569,6 +579,25 @@ std::unique_ptr<Backend> Backend::create(const Host &h, std::uint32_t entries, f
             c.fsrcnn = false;
         }
     }
+    if (c.esr) {                        /* Real-ESRGAN's weights (2.4 MB), made once */
+        VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bi.size = (VkDeviceSize)kEsrWords * 4;
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bool ok = esr_words().size() == kEsrWords &&
+                  d.f.vkCreateBuffer(h.device, &bi, nullptr, &d.esrBuf) == VK_SUCCESS;
+        if (ok) {
+            VkMemoryRequirements r;
+            d.f.vkGetBufferMemoryRequirements(h.device, d.esrBuf, &r);
+            d.esrMem = d.alloc(r);
+            ok = d.esrMem && d.f.vkBindBufferMemory(h.device, d.esrBuf, d.esrMem, 0) == VK_SUCCESS;
+        }
+        if (!ok) {                      /* no Esr, nothing else lost */
+            d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, d.esrBuf, d.esrMem, VK_NULL_HANDLE });
+            d.esrBuf = VK_NULL_HANDLE;
+            d.esrMem = VK_NULL_HANDLE;
+            c.esr = false;
+        }
+    }
     if (c.timestampBits) {
         VkQueryPoolCreateInfo qi{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -597,6 +626,7 @@ Backend::~Backend()
         d.f.vkDestroyQueryPool(dev, d.queries, nullptr);
     }
     d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, d.fsrBuf, d.fsrMem, VK_NULL_HANDLE });
+    d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, d.esrBuf, d.esrMem, VK_NULL_HANDLE });
     for (unsigned i = 0; i < (unsigned)ShaderId::Count; i++) {
         if (d.pipe[i]) {
             d.f.vkDestroyPipeline(dev, d.pipe[i], nullptr);
@@ -642,6 +672,11 @@ bool Backend::canMake(const Job &job, VkFormat sourceFormat) const
         return false;
     }
     if ((p.algo == Algo::EasuRcas && !caps_.storageRgba16f) || (p.algo == Algo::Fsrcnn && !caps_.fsrcnn)) {
+        return false;
+    }
+    if (p.algo == Algo::Esr &&
+        (!caps_.esr || (std::uint64_t)(p.w / p.factor) * (p.h / p.factor) > kEsrMaxTexels ||
+         p.w % p.factor || p.h % p.factor)) {
         return false;
     }
     if (kind) {
@@ -709,7 +744,47 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
                           : p.algo == Algo::Easu   ? ShaderId::Easu
                           : p.algo == Algo::EasuRcas ? ShaderId::EasuPremul
                           : p.algo == Algo::Fsrcnn   ? ShaderId::FsrcnnMerge
+                          : p.algo == Algo::Esr      ? ShaderId::EsrMerge
                                                      : ShaderId::EdgeLanczos2;
+    /* Real-ESRGAN: the network once, at 4x (its activations, two planes of half pairs, then its
+     * colour in an rgba16f image 4 w x 4 h), and esr_merge for each pass at factor / 2^l */
+    VkImage esrImg = VK_NULL_HANDLE;
+    VkImageView esrView = VK_NULL_HANDLE;
+    VkDescriptorSet esrSet[3] = {};
+    if (ok && p.algo == Algo::Esr) {
+        VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bi.size = (VkDeviceSize)src.w * src.h * 32 * 4 * 2;
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        VkBuffer acts = VK_NULL_HANDLE;
+        VkDeviceMemory mm = VK_NULL_HANDLE;
+        ok = d.f.vkCreateBuffer(d.host.device, &bi, nullptr, &acts) == VK_SUCCESS;
+        if (ok) {
+            VkMemoryRequirements r;
+            d.f.vkGetBufferMemoryRequirements(d.host.device, acts, &r);
+            mm = d.alloc(r);
+            ok = mm && d.f.vkBindBufferMemory(d.host.device, acts, mm, 0) == VK_SUCCESS;
+        } else {
+            acts = VK_NULL_HANDLE;
+        }
+        if (acts || mm) {
+            keep(VK_NULL_HANDLE, VK_NULL_HANDLE, acts, mm);
+        }
+        if (ok) {
+            ok = d.image(VK_FORMAT_R16G16B16A16_SFLOAT, src.w * kEsrScale, src.h * kEsrScale, 1,
+                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &esrImg, &mm, &esrView);
+            if (ok) {
+                keep(esrView, esrImg, VK_NULL_HANDLE, mm);
+            }
+        }
+        const ShaderId ids[3] = { ShaderId::EsrFirst, ShaderId::Esr, ShaderId::EsrLast };
+        for (int k = 0; ok && k < 3; k++) {
+            ok = (esrSet[k] = d.set(ids[k])) != VK_NULL_HANDLE;
+            if (ok) {
+                d.write(esrSet[k], ids[k], src.view, src.layout, k == 2 ? esrView : VK_NULL_HANDLE, VK_NULL_HANDLE,
+                        d.esrBuf, 0, VK_WHOLE_SIZE, acts);
+            }
+        }
+    }
     for (std::uint32_t l = 0; ok && l < passes; l++) {
         const std::uint32_t lw = side(p.w, l), lh = side(p.h, l);
         FilterStep &st = steps[l];
@@ -773,6 +848,8 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
                 d.write(st.b, ShaderId::Rcas, tmpView, kGen, passView[l], src.view, VK_NULL_HANDLE, 0, 0);
             } else if (p.algo == Algo::Fsrcnn) {
                 d.write(st.a, filt, st.yv[st.nets - 1], kGen, passView[l], src.view, VK_NULL_HANDLE, 0, 0);
+            } else if (p.algo == Algo::Esr) {
+                d.write(st.a, filt, esrView, kGen, passView[l], src.view, VK_NULL_HANDLE, 0, 0);
             } else {
                 d.write(st.a, filt, src.view, src.layout, passView[l], VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0);
             }
@@ -853,6 +930,32 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src)
         }
         d.memBarrier(cb, kXfer, VK_ACCESS_TRANSFER_WRITE_BIT, kCS, VK_ACCESS_SHADER_READ_BIT);
         d.fsrUploaded = true;
+    }
+    if (p.algo == Algo::Esr && !d.esrUploaded) {
+        const std::vector<std::uint32_t> &w = esr_words();
+        const VkDeviceSize total = w.size() * 4, chunk = 65536;
+        for (VkDeviceSize o = 0; o < total; o += chunk) {
+            const VkDeviceSize nb = total - o < chunk ? total - o : chunk;
+            d.cmdUpdateBuffer(cb, d.esrBuf, o, nb, reinterpret_cast<const char *>(w.data()) + o);
+        }
+        d.memBarrier(cb, kXfer, VK_ACCESS_TRANSFER_WRITE_BIT, kCS, VK_ACCESS_SHADER_READ_BIT);
+        d.esrUploaded = true;
+    }
+    if (p.algo == Algo::Esr) {          /* the network: 34 layers, each after the one before */
+        d.barrier(cb, esrImg, kAll, VK_IMAGE_LAYOUT_UNDEFINED, kGen, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, kCS,
+                  VK_ACCESS_SHADER_WRITE_BIT);
+        ShaderPush np{ src.w, src.h, kEsrScale, job.wrap & 3u, src.w, src.h, 0, 0.0f };
+        d.dispatch(cb, ShaderId::EsrFirst, esrSet[0], np);     /* -> plane 0 */
+        const VkAccessFlags rw = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        for (std::uint32_t k = 1; k <= kEsrBody; k++) {
+            d.memBarrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS, rw);
+            np.mode = k | ((k + 1) & 1u) << 16 | (k & 1u) << 17;
+            d.dispatch(cb, ShaderId::Esr, esrSet[1], np);
+        }
+        d.memBarrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS, rw);
+        np.mode = 0;                    /* (layer 32 wrote plane 0) */
+        d.dispatch(cb, ShaderId::EsrLast, esrSet[2], np);
+        d.barrier(cb, esrImg, kAll, kGen, kGen, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS, VK_ACCESS_SHADER_READ_BIT);
     }
     const VkImageLayout outFirst = kind ? kTD : kGen;
     d.barrier(cb, m.image, kAll, VK_IMAGE_LAYOUT_UNDEFINED, outFirst, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,

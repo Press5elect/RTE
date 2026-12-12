@@ -43,6 +43,10 @@
  * barrier orders their reads after it. Caps::fsrcnn false (no R32_SFLOAT storage image, too little
  * shared memory, no vkCmdUpdateBuffer): canMake refuses Fsrcnn, and the emulator's own pass
  * makes the image.
+ * Esr (Real-ESRGAN's compact network, rte/reference.h esr): esr_first, 32 esr layers and esr_last
+ * once at 4x (activations in a buffer of w h 256 bytes, the colour in an rgba16f image 4w x 4h),
+ * then esr_merge for each level the filter makes; its weights' upload as Fsrcnn's. canMake refuses
+ * a source over kEsrMaxTexels (its temporary memory) and Caps::esr false.
  *
  * One thread (the emulator's render thread) calls everything.
  */
@@ -59,6 +63,9 @@
 
 namespace rte {
 namespace vk {
+
+/* Esr: the largest source, in texels (its activations: 64 MiB) */
+constexpr std::uint64_t kEsrMaxTexels = 512u * 512u;
 
 /* Handles for the emulator to destroy once the GPU has finished every submission recorded so
  * far: each that is not VK_NULL_HANDLE (a view before its image, memory after its image or
@@ -109,6 +116,8 @@ struct Caps {
                                                memory, vkCmdUpdateBuffer and its weights' buffer */
     bool bc[4] = {};                        /* [1..3]: BC1..BC3 sampled, transfer source and target */
     bool shaderFloat16 = false, shaderInt8 = false;
+    bool esr = false;                       /* Esr: R16G16B16A16_SFLOAT storage + sampled, its shared
+                                               memory, vkCmdUpdateBuffer and its weights' buffer */
     bool fsrcnn16 = false;                  /* Fsrcnn runs fsrcnn16.comp: Host::float16, shaderFloat16 and
                                                its shared memory (else fsrcnn.comp, the same result
                                                within 1 or 2 in 255) */

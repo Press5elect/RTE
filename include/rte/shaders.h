@@ -12,9 +12,11 @@
  *   0  combined image sampler  the source (unnormalised reads, texelFetch: any sampler will do)
  *   1  storage image           the result, ShaderInfo::dstFormat (rgba8, or rgba16f for easu_premul)
  *   2  combined image sampler  rcas: the original source (for a transparent texel's colour)
- *   3  storage buffer          bc_encode: the blocks' 32-bit words; fsrcnn: the weights (read)
+ *   3  storage buffer          bc_encode: the blocks' 32-bit words; fsrcnn, esr: the weights (read)
+ *   4  storage buffer          esr: the activations (two planes of half pairs)
  * Dispatch: ceil(dstW / 8) x ceil(dstH / 8) x 1 (for bc_encode dstW x dstH are the blocks; for fsrcnn
- * ceil(srcW / 8) x ceil(srcH / 8): a workgroup an 8 x 8 tile of its input).
+ * ceil(srcW / 8) x ceil(srcH / 8): a workgroup an 8 x 8 tile of its input; for esr dstW x dstH
+ * = srcW x srcH, its input's size).
  *
  * The filters (rte/reference.h holds the CPU reference each must match):
  *   edge_lanczos2  OGBox's filter                       src -> dst (w f x h f), rgba8
@@ -26,6 +28,10 @@
  *   copy_level     the source's level mode, as it is    src level -> dst (dstW x dstH), rgba8
  *   fsrcnn         FSRCNN at f (2, 3, 4) on the luma    src (mode 0: RGBA, 1: luma) -> dst, r32f
  *   fsrcnn_merge   edge_lanczos2 with FSRCNN's luma     luma (+ src at 2) -> dst, rgba8
+ *   esr_first      Real-ESRGAN layer 0                  src -> activations (mode: the planes)
+ *   esr            Real-ESRGAN layers 1..32             activations -> activations (mode: layer, planes)
+ *   esr_last       its last layer, x4, + the input      activations (+ src) -> 4w x 4h, rgba16f
+ *   esr_merge      edge_lanczos2 with its colour        4x image (+ src at 2) -> dst, rgba8
  */
 #ifndef RTE_SHADERS_H
 #define RTE_SHADERS_H
@@ -46,6 +52,10 @@ enum class ShaderId : unsigned {
     Fsrcnn,
     FsrcnnMerge,
     Fsrcnn16,                   /* fsrcnn in half precision (shaderFloat16): Fsrcnn's bindings and result */
+    EsrFirst,                   /* Real-ESRGAN's layer 0 (esr.comp ESR_FIRST) */
+    Esr,                        /* its layers 1..32 (esr.comp) */
+    EsrLast,                    /* its last layer, the pixel shuffle and the input (esr.comp ESR_LAST) */
+    EsrMerge,
     Count
 };
 
@@ -66,7 +76,8 @@ enum : std::uint32_t {
     kBindSource = 1u << 0,
     kBindResult = 1u << 1,
     kBindOriginal = 1u << 2,
-    kBindWords = 1u << 3
+    kBindWords = 1u << 3,
+    kBindActs = 1u << 4
 };
 
 struct ShaderInfo {

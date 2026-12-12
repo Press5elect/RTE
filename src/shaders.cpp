@@ -6,7 +6,8 @@
  *
  * The embedded SPIR-V (rte/shaders.h). The words are tools/make-spirv.sh's; easu, easu_premul and
  * rcas are AMD's FSR1 (MIT, licenses/FidelityFX-FSR-LICENSE.txt) as changed by OGBox and RTE; fsrcnn
- * runs Saafke/FSRCNN_Tensorflow's models (Apache-2.0, licenses/FSRCNN_Tensorflow-LICENSE.txt).
+ * runs Saafke/FSRCNN_Tensorflow's models (Apache-2.0, licenses/FSRCNN_Tensorflow-LICENSE.txt); esr
+ * Real-ESRGAN's realesr-general-x4v3 (BSD-3-Clause, licenses/Real-ESRGAN-LICENSE.txt).
  */
 #include "rte/shaders.h"
 
@@ -33,6 +34,12 @@ const ShaderInfo k_shaders[] = {
     /* fsrcnn16: the input 20 x 20 halves, layers 2 to 6 in 6 x 16 x 16 and 6 x 14 x 14 half pairs */
     { "fsrcnn16", RTE_SPV(fsrcnn16), kBindSource | kBindResult | kBindWords, StorageFormat::R32f,
       2 * 20 * 20 + 4 * (6 * 16 * 16 + 6 * 14 * 14) },
+    /* esr: a 10 x 10 tile, 3 floats (esr_first) or 32 half pairs a texel */
+    { "esr_first", RTE_SPV(esr_first), kBindSource | kBindWords | kBindActs, StorageFormat::None, 4 * 10 * 10 * 3 },
+    { "esr", RTE_SPV(esr), kBindSource | kBindWords | kBindActs, StorageFormat::None, 4 * 10 * 10 * 32 },
+    { "esr_last", RTE_SPV(esr_last), kBindSource | kBindResult | kBindWords | kBindActs, StorageFormat::Rgba16f,
+      4 * 10 * 10 * 32 },
+    { "esr_merge", RTE_SPV(esr_merge), kBindSource | kBindResult | kBindOriginal, StorageFormat::Rgba8, 0 },
 };
 static_assert(sizeof(k_shaders) / sizeof(k_shaders[0]) == (unsigned)ShaderId::Count, "a ShaderInfo a shader");
 

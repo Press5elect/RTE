@@ -63,6 +63,8 @@ int main()
     RT_CHECK(c.algo == rte::Algo::Lanczos3);
     RT_CHECK(rte::config_set(c, "algo", "fsrcnn"));
     RT_CHECK(c.algo == rte::Algo::Fsrcnn);
+    RT_CHECK(rte::config_set(c, "algo", "esr"));
+    RT_CHECK(c.algo == rte::Algo::Esr);
     RT_CHECK(!rte::config_set(c, "algo", "waifu2x"));     /* not made */
     RT_CHECK(rte::config_set(c, "algo", "easu-rcas"));
     RT_CHECK(c.algo == rte::Algo::EasuRcas);

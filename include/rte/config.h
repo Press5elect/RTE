@@ -46,7 +46,7 @@ std::uint64_t parse_budget_mib(const char *s, std::uint64_t fallback = 1024ull <
 
 /* One setting by name ("factor", "keep_block_format", "budget_mib", "stable_frames",
  * "recent_frames", "entries", "frame_px", "frame_jobs",
- * "algo" (edge-lanczos2 | lanczos3 | easu | easu-rcas | fsrcnn), "sharpness_stops" (0..8),
+ * "algo" (edge-lanczos2 | lanczos3 | easu | easu-rcas | fsrcnn | esr), "sharpness_stops" (0..8),
  * "adaptive", "min_side", "max_side"). False: an unknown name or a value out of range, and the
  * config is left as it was. */
 bool config_set(Config &c, const char *name, const char *value);
