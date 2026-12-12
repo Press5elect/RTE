@@ -107,7 +107,9 @@ struct Backend::Impl {
         VkDeviceMemory mem = VK_NULL_HANDLE;
         std::uint32_t w = 0, h = 0;
         unsigned wrap = 0;
-        std::uint32_t done = 0;         /* layers recorded: 0 a free slot, kEsrBody + 1 the body's last,
+        bool live = false;              /* the slot holds a network */
+        std::uint32_t done = 0;         /* layers recorded: 0 none (netBegin with bands: the first layer
+                                           in netWork's bands too), kEsrBody + 1 the body's last,
                                            kEsrBody + 2 the last one (netWork, into esr) */
         std::uint32_t row = 0;          /* netWork: the next band's first workgroup row of layer done */
         VkImage esr = VK_NULL_HANDLE;   /* netWork: the last layer's 4x colour (rgba16f) */
@@ -1202,13 +1204,18 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
 
 std::uint32_t Backend::netBegin(VkCommandBuffer cb, const Source &src, unsigned wrap)
 {
+    return cb ? netOpen(src, wrap, cb) : 0;
+}
+
+std::uint32_t Backend::netOpen(const Source &src, unsigned wrap, VkCommandBuffer cb)
+{
     Impl &d = *d_;
-    if (!cb || !caps_.esr || !src.view || !src.w || !src.h ||
+    if ((!cb && !caps_.esrBands) || !caps_.esr || !src.view || !src.w || !src.h ||
         (std::uint64_t)src.w * src.h > (caps_.esrBands ? kEsrMaxTexels : kEsrWholeTexels)) {
         return 0;
     }
     std::uint32_t id = 0;
-    while (id < d.nets.size() && d.nets[id].done) {
+    while (id < d.nets.size() && d.nets[id].live) {
         id++;
     }
     if (id == d.nets.size()) {
@@ -1218,6 +1225,15 @@ std::uint32_t Backend::netBegin(VkCommandBuffer cb, const Source &src, unsigned 
     if (!d.esrActs(src.w, src.h, &q.acts, &q.mem)) {
         return 0;
     }
+    q.w = src.w;
+    q.h = src.h;
+    q.wrap = wrap & 3u;
+    q.live = true;
+    if (!cb) {                          /* netOpen: every layer in netWork's bands, the first too (it
+                                           reads the source then): nothing recorded here */
+        d.nets[id] = q;
+        return id + 1;
+    }
     const VkDescriptorSet s = d.set(ShaderId::EsrFirst);
     if (!s) {
         d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, q.acts, q.mem, VK_NULL_HANDLE });
@@ -1225,9 +1241,6 @@ std::uint32_t Backend::netBegin(VkCommandBuffer cb, const Source &src, unsigned 
     }
     d.write(s, ShaderId::EsrFirst, src.view, src.layout, VK_NULL_HANDLE, VK_NULL_HANDLE, d.esrBuf, 0, VK_WHOLE_SIZE,
             q.acts);
-    q.w = src.w;
-    q.h = src.h;
-    q.wrap = wrap & 3u;
     d.beginWork(cb);
     d.uploadEsr(cb);
     d.esrLayers(cb, s, VK_NULL_HANDLE, q.w, q.h, q.wrap, 0, 1);
@@ -1239,7 +1252,7 @@ std::uint32_t Backend::netBegin(VkCommandBuffer cb, const Source &src, unsigned 
 std::uint32_t Backend::netStep(VkCommandBuffer cb, std::uint32_t net, std::uint32_t layers)
 {
     Impl &d = *d_;
-    if (!net || net > d.nets.size() || !d.nets[net - 1].done) {
+    if (!net || net > d.nets.size() || !d.nets[net - 1].live) {
         return 0;
     }
     Impl::EsrNet &q = d.nets[net - 1];
@@ -1260,7 +1273,7 @@ std::uint32_t Backend::netStep(VkCommandBuffer cb, std::uint32_t net, std::uint3
 std::uint32_t Backend::netWork(VkCommandBuffer cb, std::uint32_t net, std::uint64_t texels, const Source *src)
 {
     Impl &d = *d_;
-    if (!net || net > d.nets.size() || !d.nets[net - 1].done) {
+    if (!net || net > d.nets.size() || !d.nets[net - 1].live) {
         return 0;
     }
     Impl::EsrNet &q = d.nets[net - 1];
@@ -1274,12 +1287,23 @@ std::uint32_t Backend::netWork(VkCommandBuffer cb, std::uint32_t net, std::uint6
         return end - q.done;
     }
     const VkAccessFlags rw = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    VkDescriptorSet body = VK_NULL_HANDLE, lastSet = VK_NULL_HANDLE;  /* (this recording's: a pool may go) */
+    VkDescriptorSet first = VK_NULL_HANDLE, body = VK_NULL_HANDLE, lastSet = VK_NULL_HANDLE;  /* (this
+                                                                     recording's: a pool may go) */
     std::uint64_t budget = texels, units = 0;
     bool began = false;
     while (q.done < end) {
-        const bool last = q.done == kEsrBody + 1;
-        if (last && !lastSet) {         /* the last layer reads the texture (its residual): its source now */
+        const bool last = q.done == kEsrBody + 1, head = q.done == 0;
+        if (head && !first) {           /* the first layer reads the texture: its source now */
+            if (!src || !src->view || src->w != q.w || src->h != q.h) {
+                break;
+            }
+            first = d.set(ShaderId::EsrFirst);
+            if (!first) {
+                break;
+            }
+            d.write(first, ShaderId::EsrFirst, src->view, src->layout, VK_NULL_HANDLE, VK_NULL_HANDLE, d.esrBuf, 0,
+                    VK_WHOLE_SIZE, q.acts);
+        } else if (last && !lastSet) {         /* the last layer reads the texture (its residual): its source now */
             if (!src || !src->view || src->w != q.w || src->h != q.h) {
                 break;
             }
@@ -1297,7 +1321,7 @@ std::uint32_t Backend::netWork(VkCommandBuffer cb, std::uint32_t net, std::uint6
             }
             d.write(lastSet, ShaderId::EsrLast, src->view, src->layout, q.esrView, VK_NULL_HANDLE, d.esrBuf, 0,
                     VK_WHOLE_SIZE, q.acts);
-        } else if (!last && !body) {
+        } else if (!head && !last && !body) {
             body = d.set(ShaderId::Esr);
             if (!body) {
                 break;
@@ -1328,7 +1352,10 @@ std::uint32_t Backend::netWork(VkCommandBuffer cb, std::uint32_t net, std::uint6
             }
         }
         ShaderPush np{ q.w, q.h, kEsrScale, q.wrap & 3u, q.w, q.h, 0, 0.0f };
-        if (last) {
+        if (head) {
+            np.mode = 0;                /* -> plane 0 */
+            d.dispatchRows(cb, ShaderId::EsrFirst, first, np, q.row, rows);
+        } else if (last) {
             np.mode = 0;                /* (reads plane 0: the body's last layer, 32, wrote it) */
             d.dispatchRows(cb, ShaderId::EsrLast, lastSet, np, q.row, rows);
         } else {
@@ -1356,7 +1383,7 @@ std::uint32_t Backend::netWork(VkCommandBuffer cb, std::uint32_t net, std::uint6
 void Backend::netCancel(std::uint32_t net)
 {
     Impl &d = *d_;
-    if (!net || net > d.nets.size() || !d.nets[net - 1].done) {
+    if (!net || net > d.nets.size() || !d.nets[net - 1].live) {
         return;
     }
     d.retireNet(d.nets[net - 1]);
@@ -1469,6 +1496,9 @@ std::uint32_t BackendExecutor::netBegin(const Job &job)
     Source src;
     if (!h_.source || !h_.source(h_.user, job.id, &src)) {
         return 0;
+    }
+    if (b_.caps().esrBands) {
+        return b_.netOpen(src, job.wrap & 3u);  /* the first layer in netWork's bands too */
     }
     return b_.netBegin(cb_, src, job.wrap & 3u);
 }

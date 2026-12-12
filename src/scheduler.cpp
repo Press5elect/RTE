@@ -388,7 +388,7 @@ bool TextureScheduler::esrStep(Executor &x)
         net_.key = t.key;
         net_.w = t.desc.w;
         net_.h = t.desc.h;
-        net_.left = kNetBodyLayers + (x.netBands() ? 1u : 0u);   /* (the last layer too, in bands) */
+        net_.left = kNetBodyLayers + (x.netBands() ? 2u : 0u);   /* (in bands: the first and last layers too) */
         net_.wrap = job.wrap;
         net_.seen = frame_;
         st_.netBegun++;

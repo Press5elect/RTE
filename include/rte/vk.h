@@ -189,7 +189,11 @@ public:
      * the last included and a partly recorded one counted (0: ready for make, which then records
      * only the image's passes). Without Caps::esrBands: netStep's whole layers, max(1, texels /
      * (w h)) of them, the last left to make. A source over kEsrWholeTexels is begun only with
-     * Caps::esrBands. */
+     * Caps::esrBands. netOpen (Caps::esrBands only) is netBegin without the first layer: netWork
+     * then records it too, in bands from src (it reads the texture; a 1024 x 1024 source's first
+     * layer is too much for one frame); netWork waits, recording nothing, for a src
+     * for the first and last layers. (cb: netBegin's, recording the first layer whole.) */
+    std::uint32_t netOpen(const Source &src, unsigned wrap, VkCommandBuffer cb = VK_NULL_HANDLE);
     std::uint32_t netWork(VkCommandBuffer cb, std::uint32_t net, std::uint64_t texels, const Source *src);
     void netCancel(std::uint32_t net);
     /* The entry's image goes (TextureScheduler's eviction): retired */

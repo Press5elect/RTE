@@ -190,7 +190,10 @@ same bytes as in one recording.
 band, so a 1024 x 1024 texture's layer (about 15 ms on the console by its first measurements) is
 split over frames instead of taking one alone. It also records the last layer, into the network's
 own colour image, when given the source (the last layer reads the texture again), so `make` then
-records only the image's passes. The backend test runs a network in 33 frames of bands and gets the
+records only the image's passes. `netOpen` begins a network without recording anything, and
+`netWork` then records the first layer in bands too, from the source, like the last (a console log,
+2026-12-12: a frame of 54 ms of RTE's GPU time when the first 1024 x 1024 networks began, their
+first layers recorded whole). The backend test runs a network in 34 layers of bands and gets the
 same bytes as in one recording. The cost a layer texel is learnt only from frames that stepped
 networks of 256 Ki layer texels or more, weighted by their size: a frame's timestamps also take in
 the end of the game's work before RTE's, which made small steps read up to 1900 ns where large

@@ -31,7 +31,7 @@
  * executor's learnt cost (nsPerPx, nsPerNetUnit; 4 ns a texel and 25 ns a layer and source texel
  * until learnt), one job over that budget at most every 4 frames. The new image goes in a new
  * entry; the edge filter's entry is then dropped (Executor::evicted) and every object of those
- * texels linked to the new one. Esr runs one network at a time: netBegin (its first layer), netWork
+ * texels linked to the new one. Esr runs one network at a time: netBegin (its first layer, or in bands nothing), netWork
  * (its layers, as many as fit, in row bands where the executor can) in later frames, and make with
  * the finished network. A network belongs to its edge-filter image (the cache entry), not to the
  * object it began from: an emulator's object may go and come back (PCSX2's hash cache lets an

@@ -1051,9 +1051,15 @@ void esr_steps()
     uint64_t bandUnits = 0;
     const uint32_t rowsAll = (t.h + 7) / 8;
     if (be->caps().esrBands) {
-        frame([&](VkCommandBuffer cb) { net3 = be->netBegin(cb, src, job.wrap); });
+        net3 = be->netOpen(src, job.wrap);   /* nothing recorded: the first layer in bands too */
         RT_CHECK(net3 != 0);
-        left = 33;
+        /* the first layer waits for the source */
+        frame([&](VkCommandBuffer cb) { RT_EQ(be->netWork(cb, net3, 3ull * t.w * 8, nullptr), 34u); });
+        left = 34;
+        while (left > 33 && bandFrames < 400) {
+            frame([&](VkCommandBuffer cb) { left = be->netWork(cb, net3, 3ull * t.w * 8, &src); });
+            bandFrames++;
+        }
         while (left > 1 && bandFrames < 400) {
             frame([&](VkCommandBuffer cb) { left = be->netWork(cb, net3, 3ull * t.w * 8, nullptr); });
             bandFrames++;
@@ -1065,8 +1071,9 @@ void esr_steps()
             bandFrames++;
         }
         RT_EQ(left, 0u);
-        RT_EQ(bandFrames, 33u * ((rowsAll + 2) / 3));
-        bandUnits = (uint64_t)t.w * t.h + 33ull * rowsAll * 8 * t.w;
+        printf("test_backend: esr in bands: %u rows of workgroups, %u frames\n", rowsAll, bandFrames);
+        bandUnits = 34ull * rowsAll * 8 * t.w;
+        RT_CHECK(bandFrames >= (34u * rowsAll + 2) / 3 && bandFrames <= 34u * ((rowsAll + 2) / 3));
         job.entry = 3;
         frame([&](VkCommandBuffer cb) { RT_CHECK(be->make(cb, job, src, net3)); });
     } else {

@@ -25,9 +25,10 @@ struct Rec final : rte::Executor {
     double ns = -1.0, nsNet = -1.0;
     uint32_t nextNet = 7, begun = 0, steps = 0, cancelled = 0, beginOk = 1;
     uint32_t netLeft[64] = {};
-    /* bands: netWork records about `texels` (whole rows of 8), the last layer only with an object */
+    /* bands: netWork records about `texels` (whole rows of 8), the first and last layers only with
+     * an object */
     bool bands = false;
-    uint32_t netW = 0, netH = 0, row = 0, bandCalls = 0, lastId = rte::kNoObject;
+    uint32_t netW = 0, netH = 0, row = 0, bandCalls = 0, lastId = rte::kNoObject, firstId = rte::kNoObject;
     bool netBands() override { return bands; }
     uint32_t netWork(const rte::Job &j, uint32_t layers, uint64_t texels) override
     {
@@ -40,8 +41,8 @@ struct Rec final : rte::Executor {
         uint64_t budget = texels;
         bool any = false;
         while (left) {
-            if (left == 1 && j.id == rte::kNoObject) {
-                break;                  /* the last layer reads the texture */
+            if ((left == 1 || left == rte::kNetBodyLayers + 2) && j.id == rte::kNoObject) {
+                break;                  /* the first and last layers read the texture */
             }
             uint64_t fit = budget / (8ull * netW);
             if (!fit && any) {
@@ -49,6 +50,9 @@ struct Rec final : rte::Executor {
             }
             fit = fit ? fit : 1;
             const uint32_t rows = static_cast<uint32_t>(fit < rowsAll - row ? fit : rowsAll - row);
+            if (left == rte::kNetBodyLayers + 2) {
+                firstId = j.id;
+            }
             if (left == 1) {
                 lastId = j.id;
             }
@@ -70,7 +74,7 @@ struct Rec final : rte::Executor {
             return 0;
         }
         begun++;
-        netLeft[nextNet] = rte::kNetBodyLayers + (bands ? 1u : 0u);
+        netLeft[nextNet] = rte::kNetBodyLayers + (bands ? 2u : 0u);
         row = 0;
         return nextNet++;
     }
@@ -444,7 +448,8 @@ static void test_spread_esr_object_gone()
     RT_EQ(x.begun, 1);
     frames(s, x, 10, { 0 });
     RT_EQ(x.bandCalls, 10u);
-    RT_EQ(x.netLeft[7], 33u - 3u);              /* 30 bands of 8: 3 layers and 6 bands */
+    RT_EQ(x.netLeft[7], 34u - 3u);              /* 30 bands of 8: 3 layers (the first among them) and 6 bands */
+    RT_EQ(x.firstId, 0);                        /* the first layer from the object's texture */
     s.released(0);                              /* the object goes, its texels' image stays */
     frames(s, x, 200, {});
     RT_EQ(x.cancelled, 0);
