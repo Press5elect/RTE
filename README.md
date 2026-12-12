@@ -53,7 +53,7 @@ GPU work 0.01-2.17 ms in a 10 s report, up to 2047 MiB held, every image let go 
 | TextureCache | `rte/cache.h` | Images by key within a byte budget, least recently sampled out first, with generations |
 | TextureRegistry, TextureScheduler | `rte/registry.h`, `rte/scheduler.h` | When an image is made and which image a texture samples |
 | RTEStats | `rte/stats.h` | The counters for the emulator's log line |
-| References | `rte/reference.h` | Each shader's CPU reference: OGBox's edge-directed Lanczos-2, Lanczos-3, EASU, EASU + RCAS, FSRCNN, Real-ESRGAN's compact network, OGBox's BC1/BC2/BC3 encoder |
+| References | `rte/reference.h` | Each shader's CPU reference: OGBox's edge-directed Lanczos-2, Lanczos-3, EASU, EASU + RCAS, FSRCNN, Real-ESRGAN's compact network, OGBox's BC1/BC2/BC3 encoder (xBRZ's is xBRZ itself, in the GPU tests) |
 | Shaders | `rte/shaders.h` | The compute shaders as SPIR-V words, their bindings and push constants |
 | Vulkan backend | `rte/vk.h` | Makes the images in the emulator's command buffer, on its device (`rte_vk`, below) |
 | C interface | `rte/rte_c.h`, `rte/rte_vk.h` | All of the above for adapters written in C (OGBox's renderer) |
@@ -88,6 +88,7 @@ buffer between its own passes.
 | `esr_merge` | Its colour at the factor, with the edge-directed filter's alpha |
 | `bc_encode` | OGBox's BC1/BC2/BC3 encoder, so an upscaled DXT texture stays DXT |
 | `copy_level` | Copies one of the game's own levels through the emulator's view (its swizzle kept) |
+| `xbrz` | Zenju's xBRZ 1.8 with alpha, 2x to 6x, for pixel art, fonts and menus (below) |
 
 Where RTE departs from AMD's FSR1 for textures, and why (each shader's header has the detail):
 
@@ -182,6 +183,26 @@ same before the last call or cancels. `gpuStats()` learns one layer's GPU time p
 (`nsPerNetUnit`) from the frames that only stepped networks, so the application can choose how
 many layers fit its budget. The backend test makes an image in 7 frames of 5 layers and gets the
 same bytes as in one recording.
+
+### xBRZ
+
+`Algo::Xbrz` (`xbrz` by name) is Zenju's xBRZ 1.8 (GPL-3.0, `tests/xbrz/`), the scaler made for
+pixel art: it finds the edges between flat colours and redraws them as lines at their own angle,
+so a font, a menu or a sprite keeps hard edges instead of the blur any smooth filter gives it. It
+is meant for textures a game samples with point (nearest) filtering. The shader is a port of its
+ARGB variant (colour distance and gradients that take alpha into account) at 2x to 6x, one output
+texel an invocation from the source texel's 5 x 5 neighbourhood. Its blend tables
+(`shaders/xbrz_tables.glsl`) are made from xBRZ's own Scaler2x..Scaler6x by
+`tools/xbrz-tables.cpp`, which runs each routine on a recording colour. Two changes: past the
+edge the texels repeat or wrap as the texture samples (xBRZ's ARGB scaler reads transparent
+there), and the arithmetic is 32-bit float where xBRZ's is double.
+
+Its reference is xBRZ itself, built into the GPU tests only (`tests/gpu/xbrz_ref.cpp`; a wrapped
+axis is the texture tiled three times and the middle kept). On lavapipe the GPU's result is the
+same bit for bit on the pixel-art images at every factor and edge mode; on noise and smooth
+gradients 0.006% of the texels differ, where a near tie in double went the other way in float.
+The backend test's images, BC blocks included, came out byte for byte the same. It has not been
+run on a console.
 
 ### The Vulkan backend
 

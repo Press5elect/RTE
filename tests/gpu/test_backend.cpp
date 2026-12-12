@@ -30,6 +30,7 @@
 #include "rte/scheduler.h"
 #include "rte/vk.h"
 #include "../rte_test.h"
+#include "xbrz_ref.h"
 
 #include <vulkan/vulkan.h>
 
@@ -664,6 +665,7 @@ void reference(rte::Algo a, const uint8_t *src, uint32_t w, uint32_t h, unsigned
     case rte::Algo::EasuRcas: rte::easu_rcas(src, w, h, f, wrap, std::exp2(-stops), dst); break;
     case rte::Algo::Fsrcnn: rte::fsrcnn(src, w, h, f, wrap, dst); break;
     case rte::Algo::Esr: rte::esr(src, w, h, f, wrap, dst); break;
+    case rte::Algo::Xbrz: xbrz_ref(src, w, h, f, wrap, dst); break;
     default: rte::edge_lanczos2(src, w, h, f, wrap, dst); break;
     }
 }
@@ -675,6 +677,7 @@ const char *algo_name(rte::Algo a)
            : a == rte::Algo::EasuRcas ? "easu-rcas"
            : a == rte::Algo::Fsrcnn   ? "fsrcnn"
            : a == rte::Algo::Esr      ? "esr"
+           : a == rte::Algo::Xbrz     ? "xbrz"
                                       : "edge-lanczos2";
 }
 
@@ -871,8 +874,14 @@ void scenario(rte::Algo algo, unsigned factor, bool f16 = false)
            f16 ? "fsrcnn16 (xa)" : algo_name(algo), factor, (unsigned long long)filt.bytes, (unsigned long long)filt.differ, filt.worst,
            halved.worst, (unsigned long long)bc_blocks, (unsigned long long)bcw.differ, bcw.worst,
            (unsigned long long)copied_bad, be->gpuMs());
-    RT_CHECK(filt.worst <= (f16 ? kFsrcnn16Tol : algo == rte::Algo::Fsrcnn ? kFsrcnnTol : algo == rte::Algo::Esr ? kEsrTol : 1));
-    RT_CHECK(filt.differ * (f16 ? 4 : algo == rte::Algo::Esr ? 20 : 100) < filt.bytes);
+    if (algo == rte::Algo::Xbrz) {
+        /* xBRZ in 32-bit float against its double (test_gpu): a near tie may go the other way, and
+         * that texel takes another colour */
+        RT_CHECK(filt.differ * 1000 < filt.bytes);
+    } else {
+        RT_CHECK(filt.worst <= (f16 ? kFsrcnn16Tol : algo == rte::Algo::Fsrcnn ? kFsrcnnTol : algo == rte::Algo::Esr ? kEsrTol : 1));
+        RT_CHECK(filt.differ * (f16 ? 4 : algo == rte::Algo::Esr ? 20 : 100) < filt.bytes);
+    }
     RT_CHECK(!f16 || be->caps().fsrcnn16);
     RT_CHECK(halved.worst <= 1);
     RT_EQ(copied_bad, 0);
@@ -1058,7 +1067,7 @@ int main(int argc, char **argv)
     init(argc > 1 ? std::atoi(argv[1]) : 0);
     for (rte::Algo a :
          { rte::Algo::EdgeLanczos2, rte::Algo::Lanczos3, rte::Algo::Easu, rte::Algo::EasuRcas, rte::Algo::Fsrcnn,
-           rte::Algo::Esr }) {
+           rte::Algo::Esr, rte::Algo::Xbrz }) {
         for (unsigned f = 2; f <= 6; f += 2) {
             scenario(a, f);
         }

@@ -848,6 +848,7 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
                           : p.algo == Algo::EasuRcas ? ShaderId::EasuPremul
                           : p.algo == Algo::Fsrcnn   ? ShaderId::FsrcnnMerge
                           : p.algo == Algo::Esr      ? ShaderId::EsrMerge
+                          : p.algo == Algo::Xbrz     ? ShaderId::Xbrz
                                                      : ShaderId::EdgeLanczos2;
     /* Real-ESRGAN: the network once, at 4x (its activations, two planes of half pairs, then its
      * colour in an rgba16f image 4 w x 4 h), and esr_merge for each pass at factor / 2^l */

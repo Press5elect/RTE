@@ -72,6 +72,16 @@ Real-ESRGAN's trained compact model realesr-general-x4v3
   it) are RTE's own. The licence's copyright notice, conditions and disclaimer go with every copy
   of the weights, in source and in binaries.
 
+xBRZ 1.8
+  Copyright (C) Zenju (zenju AT gmx DOT de), GNU General Public License version 3:
+  tests/xbrz/License.txt (the same licence as RTE's own, LICENSE).
+  In: tests/xbrz/ (xBRZ 1.8 unchanged: xbrz.cpp, xbrz.h, xbrz_config.h, xbrz_tools.h,
+  Changelog.txt, License.txt; built into the GPU tests only, as the reference), and ported to GLSL
+  by RTE in shaders/xbrz.comp and shaders/xbrz_tables.glsl (made from xbrz.cpp by
+  tools/xbrz-tables.cpp), and so in their SPIR-V in src/spirv/rte_spirv.inc and the library's
+  binary. xBRZ's header also grants a linking exception for MAME, FreeFileSync, Snes9x and ePSXe;
+  RTE's port does not extend it. Zenju's copyright notice goes with every copy of these parts.
+
 Third-party code, shaders or model weights added later are listed here with their licences, and
 keep their own notices.
 

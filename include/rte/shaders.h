@@ -32,6 +32,7 @@
  *   esr            Real-ESRGAN layers 1..32             activations -> activations (mode: layer, planes)
  *   esr_last       its last layer, x4, + the input      activations (+ src) -> 4w x 4h, rgba16f
  *   esr_merge      edge_lanczos2 with its colour        4x image (+ src at 2) -> dst, rgba8
+ *   xbrz           xBRZ 1.8 (Zenju), for pixel art      src -> dst (w f x h f, 2 <= f <= 6), rgba8
  */
 #ifndef RTE_SHADERS_H
 #define RTE_SHADERS_H
@@ -56,6 +57,7 @@ enum class ShaderId : unsigned {
     Esr,                        /* its layers 1..32 (esr.comp) */
     EsrLast,                    /* its last layer, the pixel shuffle and the input (esr.comp ESR_LAST) */
     EsrMerge,
+    Xbrz,                       /* xBRZ 1.8 (xbrz.comp; its reference is xBRZ itself, in the GPU tests) */
     Count
 };
 

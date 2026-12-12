@@ -89,6 +89,13 @@ This file claims none of it:
   the `esr_*` shaders) is RTE's own. Its CPU reference was checked against a numpy run
   (`tools/make-esr-vectors.py`), and that against PyTorch's own SRVGGNetCompact once, by hand
   (the largest difference 1.8e-6, away from the borders, where RTE pads as a texture samples).
+- xBRZ 1.8 (Zenju, GPL-3.0, `tests/xbrz/License.txt`): its source, unchanged, in `tests/xbrz/`
+  (the GPU tests' reference, `tests/gpu/xbrz_ref.cpp`), and its algorithm ported to GLSL in
+  `shaders/xbrz.comp`: the corner preprocessing, the four rotations' blendPixel, its ARGB colour
+  distance and gradient, and its per-scale blend tables, which `tools/xbrz-tables.cpp` reads out
+  of xBRZ's own code into `shaders/xbrz_tables.glsl`. The port is a work based on xBRZ, under
+  GPL-3.0; RTE's changes (edges repeated or wrapped, 32-bit float) are described in the shader's
+  header.
 
 Used, not carried: the Vulkan headers come from the emulator that builds RTE (OGBox's
 `external/`, or `RTE_VULKAN_INCLUDE_DIR`); glslang compiles the shaders to SPIR-V; Mesa's lavapipe

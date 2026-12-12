@@ -58,7 +58,7 @@ rte::vk::Source to_source(const RteVkSource *s)
 
 bool make(RteVk *v, VkCommandBuffer cb, const RteJob *j, const RteVkSource *s, uint32_t net)
 {
-    if (!v || !j || !s || j->plan.fmt > RTE_FMT_BC3 || j->plan.algo > RTE_ALGO_ESR) {
+    if (!v || !j || !s || j->plan.fmt > RTE_FMT_BC3 || j->plan.algo > RTE_ALGO_XBRZ) {
         return false;
     }
     rte::Job job;

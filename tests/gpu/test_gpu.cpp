@@ -24,6 +24,7 @@
 #include "rte/reference.h"
 #include "rte/shaders.h"
 #include "../rte_test.h"
+#include "xbrz_ref.h"
 
 #include <vulkan/vulkan.h>
 
@@ -502,6 +503,43 @@ std::vector<uint8_t> test_image(uint32_t w, uint32_t h, unsigned kind)
     return s;
 }
 
+/* pixel art for xbrz: a few flat colours in diagonal bands and steps, a glyph cut out of
+ * transparency, a dithered checker */
+std::vector<uint8_t> pixel_art(uint32_t w, uint32_t h, unsigned kind)
+{
+    static const uint8_t pal[5][4] = { { 20, 20, 40, 255 }, { 240, 200, 40, 255 }, { 200, 40, 40, 255 },
+                                       { 40, 160, 60, 255 }, { 250, 250, 250, 255 } };
+    std::vector<uint8_t> s((size_t)w * h * 4);
+    for (uint32_t y = 0; y < h; y++) {
+        for (uint32_t x = 0; x < w; x++) {
+            uint8_t *q = &s[4 * ((size_t)y * w + x)];
+            unsigned c;
+            switch (kind) {
+            case 0:                     /* bands at 45 degrees and a shallow step */
+                c = ((x + y) / 3 + (x > 2 * y ? 2 : 0)) % 5;
+                std::memcpy(q, pal[c], 4);
+                break;
+            case 1: {                   /* a ring glyph, opaque on transparent */
+                const int dx = 2 * (int)x - (int)w, dy = 2 * (int)y - (int)h, r = dx * dx + dy * dy;
+                const int big = (int)(w * w + h * h) / 4;
+                const bool in = r < big && r > big / 4;
+                std::memcpy(q, pal[in ? 4 : 0], 4);
+                q[3] = in ? 255 : 0;
+                break;
+            }
+            default:                    /* a checker with a few odd texels */
+                c = ((x ^ y) & 1) ? 1 : 3;
+                if ((x * 7 + y * 5) % 11 == 0) {
+                    c = 2;
+                }
+                std::memcpy(q, pal[c], 4);
+                break;
+            }
+        }
+    }
+    return s;
+}
+
 struct Tally {
     const char *name;
     int tol;
@@ -721,6 +759,44 @@ int main(int argc, char **argv)
         RT_CHECK(pm.differ * 4 < pm.bytes);    /* under one value in four off (measured: 14%, by 1 to 3) */
     } else {
         printf("test_gpu: fsrcnn16       skipped: no shaderFloat16 on this device\n");
+    }
+
+    /* xbrz: against xBRZ 1.8 itself (xbrz_ref.cpp). Pixel art bit for bit; the other images (noise,
+     * gradients) in 32-bit float against xBRZ's double: a near tie may go the other way, under a
+     * texel in ten thousand (measured on lavapipe: 0.006%) */
+    {
+        static const uint32_t xsizes[][2] = { { 16, 16 }, { 17, 23 }, { 40, 9 }, { 1, 1 }, { 3, 2 }, { 32, 24 } };
+        uint64_t texels = 0, differ = 0, art = 0, artDiffer = 0;
+        int worst = 0;
+        for (const auto &sz : xsizes) {
+            for (unsigned kind = 0; kind < 7; kind++) {
+                for (unsigned f = 2; f <= 6; f++) {
+                    for (unsigned wrap = 0; wrap < 4; wrap++) {
+                        const uint32_t w = sz[0], h = sz[1];
+                        const std::vector<uint8_t> s = kind < 4 ? test_image(w, h, kind) : pixel_art(w, h, kind - 4);
+                        std::vector<uint8_t> ref((size_t)w * f * h * f * 4);
+                        xbrz_ref(s.data(), w, h, f, wrap, ref.data());
+                        const std::vector<uint8_t> gpu = run_filter(rte::ShaderId::Xbrz, s, w, h, f, wrap, -1.0f);
+                        for (size_t i = 0; i < ref.size(); i += 4) {
+                            int d = 0;
+                            for (unsigned c = 0; c < 4; c++) {
+                                d = std::max(d, std::abs((int)gpu[i + c] - (int)ref[i + c]));
+                            }
+                            texels++;
+                            differ += d != 0;
+                            worst = std::max(worst, d);
+                            art += kind >= 4;
+                            artDiffer += kind >= 4 && d != 0;
+                        }
+                    }
+                }
+            }
+        }
+        printf("test_gpu: xbrz           %8llu texels, %6llu differ (%.4f%%), largest %d; pixel art %llu texels, %llu differ\n",
+               (unsigned long long)texels, (unsigned long long)differ, 100.0 * (double)differ / (double)texels, worst,
+               (unsigned long long)art, (unsigned long long)artDiffer);
+        RT_EQ(artDiffer, 0);
+        RT_CHECK(differ * 10000 < texels);
     }
 
     /* the block encoder: bit for bit */

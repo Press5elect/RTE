@@ -111,6 +111,8 @@ bool config_set(Config &c, const char *name, const char *value)
             n.algo = Algo::Fsrcnn;
         } else if (!std::strcmp(value, "esr")) {
             n.algo = Algo::Esr;
+        } else if (!std::strcmp(value, "xbrz")) {
+            n.algo = Algo::Xbrz;
         } else {
             return false;
         }

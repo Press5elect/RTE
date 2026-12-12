@@ -7,7 +7,8 @@
  * The embedded SPIR-V (rte/shaders.h). The words are tools/make-spirv.sh's; easu, easu_premul and
  * rcas are AMD's FSR1 (MIT, licenses/FidelityFX-FSR-LICENSE.txt) as changed by OGBox and RTE; fsrcnn
  * runs Saafke/FSRCNN_Tensorflow's models (Apache-2.0, licenses/FSRCNN_Tensorflow-LICENSE.txt); esr
- * Real-ESRGAN's realesr-general-x4v3 (BSD-3-Clause, licenses/Real-ESRGAN-LICENSE.txt).
+ * Real-ESRGAN's realesr-general-x4v3 (BSD-3-Clause, licenses/Real-ESRGAN-LICENSE.txt); xbrz is a port
+ * of Zenju's xBRZ 1.8 (GPL-3.0, tests/xbrz/License.txt).
  */
 #include "rte/shaders.h"
 
@@ -40,6 +41,7 @@ const ShaderInfo k_shaders[] = {
     { "esr_last", RTE_SPV(esr_last), kBindSource | kBindResult | kBindWords | kBindActs, StorageFormat::Rgba16f,
       4 * 10 * 10 * 32 },
     { "esr_merge", RTE_SPV(esr_merge), kBindSource | kBindResult | kBindOriginal, StorageFormat::Rgba8, 0 },
+    { "xbrz", RTE_SPV(xbrz), kBindSource | kBindResult, StorageFormat::Rgba8, 0 },
 };
 static_assert(sizeof(k_shaders) / sizeof(k_shaders[0]) == (unsigned)ShaderId::Count, "a ShaderInfo a shader");
 

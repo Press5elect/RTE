@@ -36,7 +36,8 @@ enum class TexClass : std::uint8_t {
     PixelArt,
 };
 
-/* The upscaling filters that exist (each has a CPU reference in rte/reference.h). */
+/* The upscaling filters that exist (each has a CPU reference in rte/reference.h; xBRZ's is xBRZ
+ * itself, in the GPU tests). */
 enum class Algo : std::uint8_t {
     EdgeLanczos2 = 0, /* OGBox's edge-directed Lanczos-2 (tex/texup.h), the default */
     Lanczos3 = 1,     /* plain separable Lanczos-3, premultiplied alpha */
@@ -44,6 +45,7 @@ enum class Algo : std::uint8_t {
     EasuRcas = 3,     /* EASU, then AMD FSR1 RCAS on premultiplied RGBA (Config::sharpnessStops) */
     Fsrcnn = 4,       /* FSRCNN on the luma, EdgeLanczos2 for colour and alpha (rte/reference.h fsrcnn) */
     Esr = 5,          /* Real-ESRGAN's compact network for colour, EdgeLanczos2's alpha (rte/reference.h esr) */
+    Xbrz = 6,         /* Zenju's xBRZ 1.8 with alpha, 2x to 6x: pixel art, fonts, menus (shaders/xbrz.comp) */
 };
 
 /* A texture as the adapter describes it */
