@@ -37,7 +37,10 @@
  * object it began from: an emulator's object may go and come back (PCSX2's hash cache lets an
  * unused texture go after 30 frames) while the network goes on; it is let go when that image
  * goes, or when no object of its texels is live for kNetWaitFrames. An upgrade that cannot be
- * made leaves the edge filter's image.
+ * made leaves the edge filter's image. A first image over the budget is made in row bands where the
+ * executor can (partBands, partOpen, partWork, then make with job.part), one at a time, waiting
+ * for an object of its texels like a network; its objects sample nothing (the game's texture) till
+ * then.
  */
 #ifndef RTE_SCHEDULER_H
 #define RTE_SCHEDULER_H
@@ -61,6 +64,7 @@ struct Job {
     std::uint32_t entry = 0;    /* the cache entry it goes in (the adapter's image array index) */
     std::uint32_t wrap = 0;     /* bits 0, 1: the filter wraps on x, y (no sampler clamped it) */
     std::uint32_t net = 0;      /* Esr spread: the network netStep finished for this source (0: none) */
+    std::uint32_t part = 0;     /* spread: level 0 partWork made in bands for this source (0: none) */
 };
 
 /* Esr: the largest source a network is begun for (= vk::kEsrMaxTexels: its activations, 256 MiB;
@@ -69,8 +73,11 @@ constexpr std::uint64_t kNetMaxTexels = 1024u * 1024u;
 constexpr std::uint32_t kNetBodyLayers = 32;
 /* Job::id when no object of the job's texels is live */
 constexpr std::uint32_t kNoObject = 0xFFFFFFFFu;
-/* Esr: frames a network waits for an object of its texels before it is let go */
+/* Esr: frames a network waits for an object of its texels before it is let go (and a large
+ * image's level 0 in bands, Executor::partOpen) */
 constexpr std::uint64_t kNetWaitFrames = 600;
+/* Executor::partWork: the image cannot be made from this source */
+constexpr std::uint32_t kPartFailed = 0xFFFFFFFFu;
 
 /* The adapter's GPU side, called from frameEnd */
 class Executor {
@@ -104,6 +111,14 @@ public:
     /* Whether netWork records part of a layer (at least one band, any budget) */
     virtual bool netBands() { return false; }
     virtual void netCancel(std::uint32_t) {}
+    /* Spread: a first image over the frame's budget made in bands (the default: whole). partOpen:
+     * its image for job (job.id's texture), nothing recorded; its handle, 0 none (then whole).
+     * partWork: about texels more of level 0 from job.id's texture (job.part): the rows left (0:
+     * ready for make with job.part), kPartFailed it cannot be. partCancel lets it go */
+    virtual bool partBands() { return false; }
+    virtual std::uint32_t partOpen(const Job &) { return 0; }
+    virtual std::uint32_t partWork(const Job &, std::uint64_t) { return kPartFailed; }
+    virtual void partCancel(std::uint32_t) {}
 };
 
 class TextureScheduler {
@@ -138,7 +153,10 @@ private:
     bool upgrades(Executor &x);
     bool esrStep(Executor &x);
     int netOwner() const;               /* a live object of the network's texels and size, -1 none */
+    int owner(Key key, std::uint32_t w, std::uint32_t h) const;
     void netCancel(Executor &x);
+    bool partStep(Executor &x);         /* the image in bands: a band, or the image once done */
+    void partCancel(Executor &x);
 
     Config cfg_;
     TextureRegistry reg_;
@@ -154,6 +172,13 @@ private:
         std::uint64_t seen = 0;         /* the last frame an object of its texels was live */
         Key key = 0;
     } net_;
+    struct Part {
+        std::uint32_t handle = 0;       /* the executor's image in bands (0: none) */
+        std::uint32_t w = 0, h = 0, wrap = 0;
+        std::uint64_t seen = 0;
+        Key key = 0;
+        Plan plan;
+    } part_;
 };
 
 } // namespace rte

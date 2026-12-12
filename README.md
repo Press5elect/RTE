@@ -215,7 +215,17 @@ network belongs to its edge-filter image, not to the object it began from: an em
 may go and come back with the same texels (PCSX2's hash cache lets an unused texture go after 30
 frames, which let go every network after the first minutes of a game in a console log) while the
 network goes on; the last layer and the image wait for an object of those texels, and the network
-is let go when its edge-filter image goes or no such object is live for `kNetWaitFrames` (600). `BackendExecutor` provides the costs and the network calls from the backend;
+is let go when its edge-filter image goes or no such object is live for `kNetWaitFrames` (600). A first image whose
+cost is over the frame's budget (by the learnt cost of the edge filter, 4 ns a texel until learnt)
+is made in row bands too where the executor can (`Executor::partBands`, `partOpen`, `partWork`;
+`Backend::partOpen`, `partWork`, then `make` with the part for the other levels): about
+`spreadMs` of level 0 a frame, one image at a time, the game's own texture shown until it is done
+(a console log, 2026-12-12: a 1024 x 1024 texture's 4096 x 4096 edge-filter image was made in one
+frame with others, 54 ms of RTE's GPU time). It waits for an object of its texels like a network,
+is let go after `kNetWaitFrames` without one or when its texels get an image another way, and is
+counted in `Stats::partBegun`, `partCancelled`. The one-pass filters only (EdgeLanczos2, Lanczos3,
+Easu, Xbrz) into RGBA8; the backend test makes each in bands and gets every level the same bytes as
+in one recording. `BackendExecutor` provides the costs and the network calls from the backend;
 `Executor::canMake` is asked before each image and each network step, so an adapter can end its
 own render pass there. The scheduler test checks the order, the budget and the cancelling with a
 recording executor; the backend test runs FSRCNN and Real-ESRGAN spread at 4x on the GPU and

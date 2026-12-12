@@ -113,8 +113,15 @@ bool TextureScheduler::frameEnd(Executor &x)
     unsigned made = 0;
     std::uint64_t px = 0;
     bool any = false;
+    if (part_.handle) {                 /* a large image in bands: its frame's share first */
+        any = partStep(x);
+        made += any;
+    }
     for (std::uint32_t id = 0; id < reg_.capacity() && made < cfg_.frameJobs && px < cfg_.framePx; id++) {
         TextureState &t = reg_.at(id);
+        if (part_.handle && t.key == part_.key) {
+            continue;                   /* (being made in bands) */
+        }
         if (!t.live || !t.key || t.failed || t.used + cfg_.recentFrames < frame_ ||
             frame_ - t.defined < cfg_.stableFrames ||
             (t.link && cache_.entry(t.link - 1).gen == t.linkGen)) {
@@ -141,6 +148,32 @@ bool TextureScheduler::frameEnd(Executor &x)
         if (!x.canMake()) {
             st_.deferred++;
             break;                      /* no slot this frame */
+        }
+        if (spreading && job.plan.fmt == Format::RGBA8 && x.partBands()) {
+            /* over the frame's budget: level 0 in bands over frames, the game's texture shown till then */
+            const double known = x.nsPerPx(job.plan.algo), ns = known > 0.0 ? known : 4.0;
+            if (static_cast<double>(job.plan.w) * job.plan.h * ns > static_cast<double>(cfg_.spreadMs) * 1.0e6) {
+                if (part_.handle) {
+                    continue;           /* one at a time: this one later */
+                }
+                job.id = id;
+                job.key = t.key;
+                job.wrap = ~static_cast<std::uint32_t>(t.clamp) & 3u;
+                const std::uint32_t h = x.partOpen(job);
+                if (h) {
+                    part_.handle = h;
+                    part_.key = t.key;
+                    part_.w = t.desc.w;
+                    part_.h = t.desc.h;
+                    part_.wrap = job.wrap;
+                    part_.plan = job.plan;
+                    part_.seen = frame_;
+                    st_.partBegun++;
+                    made++;
+                    px += static_cast<std::uint64_t>(job.plan.w) * job.plan.h;
+                    continue;
+                }
+            }
         }
         ev_.clear();
         const int e = cache_.room(job.plan.bytes, frame_ - 1, ev_, kEvictMax);
@@ -270,15 +303,91 @@ void TextureScheduler::netCancel(Executor &x)
     st_.netCancelled++;
 }
 
-int TextureScheduler::netOwner() const
+int TextureScheduler::owner(Key key, std::uint32_t w, std::uint32_t h) const
 {
     for (std::uint32_t id = 0; id < reg_.capacity(); id++) {
         const TextureState &t = reg_.at(id);
-        if (t.live && t.key == net_.key && t.desc.w == net_.w && t.desc.h == net_.h) {
+        if (t.live && t.key == key && t.desc.w == w && t.desc.h == h) {
             return static_cast<int>(id);
         }
     }
     return -1;
+}
+
+int TextureScheduler::netOwner() const
+{
+    return owner(net_.key, net_.w, net_.h);
+}
+
+void TextureScheduler::partCancel(Executor &x)
+{
+    x.partCancel(part_.handle);
+    part_.handle = 0;
+    st_.partCancelled++;
+}
+
+bool TextureScheduler::partStep(Executor &x)
+{
+    if (cache_.find(part_.key) >= 0) {
+        partCancel(x);                  /* its texels have an image already */
+        return false;
+    }
+    const int o = owner(part_.key, part_.w, part_.h);
+    if (o < 0) {
+        if (frame_ - part_.seen > kNetWaitFrames) {
+            partCancel(x);              /* its texels are not drawn any more */
+        }
+        return false;                   /* (each band reads the texture: it waits for one) */
+    }
+    part_.seen = frame_;
+    if (!x.canMake()) {
+        return false;
+    }
+    Job job;
+    job.id = static_cast<std::uint32_t>(o);
+    job.key = part_.key;
+    job.plan = part_.plan;
+    job.wrap = part_.wrap;
+    job.part = part_.handle;
+    const double known = x.nsPerPx(part_.plan.algo), ns = known > 0.0 ? known : 4.0;
+    const std::uint32_t left = x.partWork(job, static_cast<std::uint64_t>(static_cast<double>(cfg_.spreadMs) * 1.0e6 / ns));
+    if (left == kPartFailed) {
+        partCancel(x);
+        return true;
+    }
+    if (left) {
+        return true;
+    }
+    ev_.clear();
+    const int e = cache_.room(job.plan.bytes, frame_ - 1, ev_, kEvictMax);
+    for (std::uint32_t i : ev_) {
+        evicted(x, i);
+    }
+    st_.evicted += static_cast<std::uint32_t>(ev_.size());
+    if (e < 0) {
+        st_.deferred++;
+        return true;                    /* no room this frame: done, it waits */
+    }
+    job.entry = static_cast<std::uint32_t>(e);
+    if (!x.make(job)) {
+        partCancel(x);
+        st_.partCancelled--;
+        st_.failed++;
+        reg_.at(job.id).failed = true;
+        return true;
+    }
+    part_.handle = 0;                   /* (used up by make) */
+    cache_.put(job.entry, job.key, job.plan.bytes, frame_);
+    fast_[job.entry] = spread();
+    for (std::uint32_t id = 0; id < reg_.capacity(); id++) {
+        TextureState &u = reg_.at(id);
+        if (u.live && u.key == job.key) {
+            link(u, job.entry);
+        }
+    }
+    st_.made++;
+    st_.madePx += static_cast<std::uint64_t>(job.plan.w) * job.plan.h;
+    return true;
 }
 
 bool TextureScheduler::esrStep(Executor &x)

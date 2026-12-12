@@ -29,6 +29,8 @@ struct Stats {
     std::uint32_t netBegun = 0;     /* Esr networks begun */
     std::uint32_t netCancelled = 0; /* networks let go: their texture or image changed */
     std::uint64_t netTexels = 0;    /* network layers recorded, in source texels */
+    std::uint32_t partBegun = 0;    /* images over the frame's budget begun in bands (spread) */
+    std::uint32_t partCancelled = 0;/* of them let go: their texels made or not drawn any more */
 };
 
 } // namespace rte

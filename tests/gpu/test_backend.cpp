@@ -1118,6 +1118,148 @@ void esr_steps()
     free_tex(t);
 }
 
+
+/* A large image's level 0 in row bands over frames (partOpen, partWork, make with the part): the
+ * same image as in one recording, every level, byte for byte, for each one-pass filter; a part
+ * refused another source, used up once made, and one cancelled let go */
+void parts()
+{
+    Tex t{ rte::Format::RGBA8, 40, 36, 1, 0, {}, {} };
+    make_tex(t, 0);
+    rte::vk::Host h;
+    h.getInstanceProcAddr = vkGetInstanceProcAddr;
+    h.instance = E.inst;
+    h.physicalDevice = E.phys;
+    h.device = E.dev;
+    h.queueFamily = E.family;
+    h.deviceProc = device_proc;
+    h.retire = retire;
+    std::string why;
+    auto be = rte::vk::Backend::create(h, 8, 1.0f, &why);
+    RT_CHECK(be != nullptr);
+    if (!be || !be->caps().esrBands) {
+        printf("test_backend: images in bands skipped: %s\n", be ? "no vkCmdDispatchBase" : why.c_str());
+        free_tex(t);
+        return;
+    }
+    const rte::vk::Source src{ t.img, t.view, VK_FORMAT_R8G8B8A8_UNORM, t.w, t.h, 1,
+                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    const auto frame = [&](const std::function<void(VkCommandBuffer)> &work) {
+        VkCommandBuffer cb = frame_begin();
+        work(cb);
+        be->finishFrame(cb);
+        frame_submit();
+    };
+    unsigned k = 0;
+    for (rte::Algo a : { rte::Algo::EdgeLanczos2, rte::Algo::Lanczos3, rte::Algo::Easu, rte::Algo::Xbrz }) {
+        rte::Job job;
+        job.wrap = 1;
+        job.plan.factor = 4;
+        job.plan.shift = 2;
+        job.plan.w = t.w * 4;
+        job.plan.h = t.h * 4;
+        job.plan.levels = 3;
+        job.plan.bytes = 4ull * job.plan.w * job.plan.h * 4 / 3;
+        job.plan.fmt = rte::Format::RGBA8;
+        job.plan.algo = a;
+        job.entry = 2 * k;
+        frame([&](VkCommandBuffer cb) { RT_CHECK(be->make(cb, job, src)); });
+        const uint32_t part = be->partOpen(job, src);
+        RT_CHECK(part != 0);
+        const uint32_t rowsAll = (job.plan.h + 7) / 8;
+        uint32_t left = rowsAll, frames = 0;
+        job.entry = 2 * k + 1;
+        frame([&](VkCommandBuffer cb) { RT_CHECK(!be->make(cb, job, src, 0, part)); });    /* not made yet */
+        const rte::vk::Source other{ t.img, t.view, VK_FORMAT_R8G8B8A8_UNORM, t.w, t.h - 1, 1,
+                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        frame([&](VkCommandBuffer cb) { RT_EQ(be->partWork(cb, part, other, 1), rte::kPartFailed); });
+        while (left && frames < 100) {  /* about 4 rows of workgroups a frame */
+            frame([&](VkCommandBuffer cb) { left = be->partWork(cb, part, src, 4ull * 8 * job.plan.w); });
+            frames++;
+        }
+        RT_EQ(left, 0u);
+        RT_EQ(frames, (rowsAll + 3) / 4);
+        frame([&](VkCommandBuffer cb) {
+            RT_CHECK(be->make(cb, job, src, 0, part));
+            job.entry = 7;
+            RT_CHECK(!be->make(cb, job, src, 0, part));     /* used up */
+        });
+        idle();
+        const rte::vk::EntryImage *wa = be->entry(2 * k), *pa = be->entry(2 * k + 1);
+        RT_CHECK(wa && pa && !be->entry(7));
+        if (wa && pa) {
+            const auto bw = read_back(*wa, job.plan.w, job.plan.h, 3), bp = read_back(*pa, job.plan.w, job.plan.h, 3);
+            const bool same = bw == bp;
+            printf("test_backend: %s 4x in %u frames of row bands: every level the same bytes as in one recording: %s\n",
+                   algo_name(a), frames, same ? "yes" : "no");
+            RT_CHECK(same);
+        }
+        k++;
+        if (k == 2) {
+            break;                      /* (8 entries: two filters here, the rest below) */
+        }
+    }
+    for (unsigned e = 0; e < 4; e++) {
+        be->evict(e);
+    }
+    k = 0;
+    for (rte::Algo a : { rte::Algo::Easu, rte::Algo::Xbrz }) {
+        rte::Job job;
+        job.wrap = 2;
+        job.plan.factor = 2;
+        job.plan.shift = 1;
+        job.plan.w = t.w * 2;
+        job.plan.h = t.h * 2;
+        job.plan.levels = 2;
+        job.plan.bytes = 4ull * job.plan.w * job.plan.h * 4 / 3;
+        job.plan.fmt = rte::Format::RGBA8;
+        job.plan.algo = a;
+        job.entry = 2 * k;
+        frame([&](VkCommandBuffer cb) { RT_CHECK(be->make(cb, job, src)); });
+        const uint32_t part = be->partOpen(job, src);
+        RT_CHECK(part != 0);
+        uint32_t left = 1, frames = 0;
+        while (left && frames < 100) {
+            frame([&](VkCommandBuffer cb) { left = be->partWork(cb, part, src, 1); });  /* one band a frame */
+            frames++;
+        }
+        RT_EQ(frames, (job.plan.h + 7) / 8);
+        job.entry = 2 * k + 1;
+        frame([&](VkCommandBuffer cb) { RT_CHECK(be->make(cb, job, src, 0, part)); });
+        idle();
+        const rte::vk::EntryImage *wa = be->entry(2 * k), *pa = be->entry(2 * k + 1);
+        RT_CHECK(wa && pa);
+        if (wa && pa) {
+            const auto bw = read_back(*wa, job.plan.w, job.plan.h, 2), bp = read_back(*pa, job.plan.w, job.plan.h, 2);
+            printf("test_backend: %s 2x in %u frames of one band: every level the same bytes as in one recording: %s\n",
+                   algo_name(a), frames, bw == bp ? "yes" : "no");
+            RT_CHECK(bw == bp);
+        }
+        k++;
+    }
+    rte::Job job;                       /* cancelled half made: let go */
+    job.plan.factor = 4;
+    job.plan.shift = 2;
+    job.plan.w = t.w * 4;
+    job.plan.h = t.h * 4;
+    job.plan.levels = 1;
+    job.plan.bytes = 4ull * job.plan.w * job.plan.h;
+    job.plan.fmt = rte::Format::RGBA8;
+    job.plan.algo = rte::Algo::EdgeLanczos2;
+    job.entry = 6;
+    const uint32_t part = be->partOpen(job, src);
+    RT_CHECK(part != 0);
+    frame([&](VkCommandBuffer cb) { RT_CHECK(be->partWork(cb, part, src, 1) > 0); });
+    be->partCancel(part);
+    idle();
+    frame([&](VkCommandBuffer cb) { RT_CHECK(!be->make(cb, job, src, 0, part)); });
+    job.plan.algo = rte::Algo::Esr;     /* not a one-pass filter: whole */
+    RT_EQ(be->partOpen(job, src), 0u);
+    idle();
+    be.reset();
+    free_tex(t);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1141,6 +1283,7 @@ int main(int argc, char **argv)
     scenario(rte::Algo::Esr, 4, false, true);
     eviction();
     esr_steps();
+    parts();
     /* what RTE asked for: nothing that submits, waits or makes the emulator's objects */
     static const char *const forbidden[] = { "vkQueueSubmit", "vkQueueSubmit2", "vkQueueSubmit2KHR", "vkQueueWaitIdle",
                                              "vkDeviceWaitIdle", "vkWaitForFences", "vkCreateFence", "vkResetFences",

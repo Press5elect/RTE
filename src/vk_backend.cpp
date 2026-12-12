@@ -67,6 +67,24 @@ std::uint32_t side(std::uint32_t v, std::uint32_t l)
     return s ? s : 1u;
 }
 
+/* The filters made in one pass from the source, whose level 0 can be made in row bands */
+bool banded_filter(unsigned i)
+{
+    return i == (unsigned)ShaderId::EdgeLanczos2 || i == (unsigned)ShaderId::Lanczos3 || i == (unsigned)ShaderId::Easu ||
+           i == (unsigned)ShaderId::Xbrz;
+}
+
+ShaderId filter_of(Algo a)
+{
+    return a == Algo::Lanczos3 ? ShaderId::Lanczos3
+           : a == Algo::Easu   ? ShaderId::Easu
+           : a == Algo::EasuRcas ? ShaderId::EasuPremul
+           : a == Algo::Fsrcnn   ? ShaderId::FsrcnnMerge
+           : a == Algo::Esr      ? ShaderId::EsrMerge
+           : a == Algo::Xbrz     ? ShaderId::Xbrz
+                                 : ShaderId::EdgeLanczos2;
+}
+
 /* One job's objects, before and after recording */
 struct Made {
     std::vector<Retired> temp;      /* retired once recorded, destroyed at once if not */
@@ -117,6 +135,18 @@ struct Backend::Impl {
         VkDeviceMemory esrMem = VK_NULL_HANDLE;
     };
     std::vector<EsrNet> nets;
+    /* A large image's level 0 made in row bands over frames (partOpen, partWork; make finishes it) */
+    struct Part {
+        bool live = false;
+        VkImage image = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;      /* every level: the entry's */
+        VkImageView level0 = VK_NULL_HANDLE;    /* the filter writes it */
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        Plan plan;
+        std::uint32_t srcW = 0, srcH = 0, wrap = 0;
+        std::uint32_t row = 0;                  /* the next band's first workgroup row */
+    };
+    std::vector<Part> parts;
     /* the frame's state */
     bool began = false;
     std::uint64_t frame = 0;
@@ -316,7 +346,8 @@ struct Backend::Impl {
         f.vkCmdDispatch(cb, (gw + L - 1) / L, (gh + L - 1) / L, 1);
     }
 
-    /* An Esr layer's workgroup rows [row, row + rows) (a pipeline made with DISPATCH_BASE) */
+    /* Workgroup rows [row, row + rows) of an Esr layer or a filter's level 0 (a pipeline made with
+     * DISPATCH_BASE) */
     void dispatchRows(VkCommandBuffer cb, ShaderId id, VkDescriptorSet s, const ShaderPush &p, std::uint32_t row,
                       std::uint32_t rows) const
     {
@@ -325,7 +356,17 @@ struct Backend::Impl {
         f.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout[i], 0, 1, &s, 0, nullptr);
         f.vkCmdPushConstants(cb, layout[i], VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
         const std::uint32_t L = kShaderLocalSize;
-        cmdDispatchBase(cb, 0, row, 0, (p.srcW + L - 1) / L, rows, 1);
+        const bool tiles = id == ShaderId::EsrFirst || id == ShaderId::Esr || id == ShaderId::EsrLast;
+        cmdDispatchBase(cb, 0, row, 0, ((tiles ? p.srcW : p.dstW) + L - 1) / L, rows, 1);
+    }
+
+    void retirePart(Part &q)
+    {
+        if (q.image) {
+            retire(Retired{ q.level0, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE });
+            retire(Retired{ q.view, q.image, VK_NULL_HANDLE, q.mem, VK_NULL_HANDLE });
+        }
+        q = Part{};
     }
 
     void retireNet(EsrNet &q)
@@ -670,7 +711,7 @@ std::unique_ptr<Backend> Backend::create(const Host &h, std::uint32_t entries, f
         ci.stage.pName = "main";
         ci.layout = d.layout[i];
         if (c.esrBands && (i == (unsigned)ShaderId::EsrFirst || i == (unsigned)ShaderId::Esr ||
-                           i == (unsigned)ShaderId::EsrLast)) {
+                           i == (unsigned)ShaderId::EsrLast || banded_filter(i))) {
             ci.flags = VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;
         }
         const VkResult r = d.f.vkCreateComputePipelines(h.device, h.pipelineCache, 1, &ci, nullptr, &d.pipe[i]);
@@ -762,6 +803,12 @@ Backend::~Backend()
     }
     d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, d.fsrBuf, d.fsrMem, VK_NULL_HANDLE });
     d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, d.esrBuf, d.esrMem, VK_NULL_HANDLE });
+    for (const Impl::Part &q : d.parts) {
+        if (q.image) {
+            d.destroy(Retired{ q.level0, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE });
+            d.destroy(Retired{ q.view, q.image, VK_NULL_HANDLE, q.mem, VK_NULL_HANDLE });
+        }
+    }
     for (const Impl::EsrNet &q : d.nets) {
         d.destroy(Retired{ VK_NULL_HANDLE, VK_NULL_HANDLE, q.acts, q.mem, VK_NULL_HANDLE });
         if (q.esr) {
@@ -802,6 +849,7 @@ void Backend::logCaps() const
           c.pushDescriptor ? "yes" : "no", c.maxImageDimension2D, (unsigned long long)c.minStorageBufferOffsetAlignment);
     d.log("rte: compute shared memory %u bytes, FSRCNN %s%s", c.maxComputeSharedMemorySize, c.fsrcnn ? "yes" : "no",
           !c.fsrcnn ? "" : c.fsrcnn16 ? ", in half precision" : d.host.float16 ? ", in 32 bits (half precision asked, not offered)" : ", in 32 bits");
+    d.log("rte: large images' level 0 in row bands over frames (spread): %s", c.esrBands ? "yes" : "no");
     d.log("rte: Real-ESRGAN %s", !c.esr ? "no" : c.esrBands ? "yes, its layers in row bands (sources up to 1024 x 1024 texels in steps)"
                                                      : "yes, whole layers (sources up to 512 x 512 texels)");
 }
@@ -847,7 +895,7 @@ const EntryImage *Backend::entry(std::uint32_t e) const
     return e < d_->entries.size() && d_->entries[e].image ? &d_->entries[e] : nullptr;
 }
 
-bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::uint32_t net)
+bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::uint32_t net, std::uint32_t part)
 {
     Impl &d = *d_;
     const Plan &p = job.plan;
@@ -861,6 +909,17 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
         const Impl::EsrNet &q = d.nets[net - 1];
         if ((q.done != kEsrBody + 1 && q.done != kEsrBody + 2) || q.w != src.w || q.h != src.h ||
             q.wrap != (job.wrap & 3u)) {
+            return false;
+        }
+    }
+    if (part) {                         /* level 0 partWork made, for this source */
+        if (net || part > d.parts.size()) {
+            return false;
+        }
+        const Impl::Part &q = d.parts[part - 1];
+        const std::uint32_t rowsAll = (q.plan.h + kShaderLocalSize - 1) / kShaderLocalSize;
+        if (!q.live || q.row < rowsAll || q.plan.w != p.w || q.plan.h != p.h || q.plan.levels != p.levels ||
+            q.plan.fmt != p.fmt || q.plan.algo != p.algo || q.srcW != src.w || q.srcH != src.h) {
             return false;
         }
     }
@@ -884,7 +943,13 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
         kind ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
              : VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                    VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    ok = d.image(fmt, p.w, p.h, n, out, &m.image, &m.memory, &m.view);
+    if (part) {                         /* (its own until made: not destroyed below if this fails) */
+        m.image = d.parts[part - 1].image;
+        m.memory = d.parts[part - 1].mem;
+        m.view = d.parts[part - 1].view;
+    } else {
+        ok = d.image(fmt, p.w, p.h, n, out, &m.image, &m.memory, &m.view);
+    }
 
     /* the filter's passes: RGBA8 level 0 at the factor; BC levels 0..s-1 at factor / 2^l, each
      * into its own RGBA8 image first */
@@ -895,13 +960,7 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
     std::vector<VkDescriptorSet> encSet(passes, VK_NULL_HANDLE);
     std::vector<VkDeviceSize> encOff(passes, 0), encSize(passes, 0);
     VkBuffer words = VK_NULL_HANDLE;
-    const ShaderId filt = p.algo == Algo::Lanczos3 ? ShaderId::Lanczos3
-                          : p.algo == Algo::Easu   ? ShaderId::Easu
-                          : p.algo == Algo::EasuRcas ? ShaderId::EasuPremul
-                          : p.algo == Algo::Fsrcnn   ? ShaderId::FsrcnnMerge
-                          : p.algo == Algo::Esr      ? ShaderId::EsrMerge
-                          : p.algo == Algo::Xbrz     ? ShaderId::Xbrz
-                                                     : ShaderId::EdgeLanczos2;
+    const ShaderId filt = filter_of(p.algo);
     /* Real-ESRGAN: the network once, at 4x (its activations, two planes of half pairs, then its
      * colour in an rgba16f image 4 w x 4 h), and esr_merge for each pass at factor / 2^l */
     VkImage esrImg = VK_NULL_HANDLE;
@@ -988,6 +1047,9 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
                 ih = oh;
             }
         }
+        if (part) {
+            continue;                   /* (level 0 is made) */
+        }
         if (ok) {
             ok = (st.a = d.set(filt)) != VK_NULL_HANDLE;
         }
@@ -1056,7 +1118,9 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
         for (const Retired &r : m.temp) {
             d.destroy(r);
         }
-        d.destroy(Retired{ m.view, m.image, VK_NULL_HANDLE, m.memory, VK_NULL_HANDLE });
+        if (!part) {
+            d.destroy(Retired{ m.view, m.image, VK_NULL_HANDLE, m.memory, VK_NULL_HANDLE });
+        }
         return false;                   /* (the sets stay in the pool until it is retired) */
     }
 
@@ -1089,9 +1153,18 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
         d.barrier(cb, esrImg, kAll, kGen, kGen, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS, VK_ACCESS_SHADER_READ_BIT);
     }
     const VkImageLayout outFirst = kind ? kTD : kGen;
-    d.barrier(cb, m.image, kAll, VK_IMAGE_LAYOUT_UNDEFINED, outFirst, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
-              kind ? kXfer : kCS, kind ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_SHADER_WRITE_BIT);
-    for (std::uint32_t l = 0; l < passes; l++) {
+    if (part) {                         /* level 0 written in earlier frames' bands; the rest new */
+        d.barrier(cb, m.image, levels_of(0, 1), kGen, kGen, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS | kXfer,
+                  VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+        if (n > 1) {
+            d.barrier(cb, m.image, levels_of(1, n - 1), VK_IMAGE_LAYOUT_UNDEFINED, kGen,
+                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, kCS, VK_ACCESS_SHADER_WRITE_BIT);
+        }
+    } else {
+        d.barrier(cb, m.image, kAll, VK_IMAGE_LAYOUT_UNDEFINED, outFirst, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                  kind ? kXfer : kCS, kind ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_SHADER_WRITE_BIT);
+    }
+    for (std::uint32_t l = 0; !part && l < passes; l++) {
         const FilterStep &st = steps[l];
         if (kind) {
             d.barrier(cb, passImg[l], kAll, VK_IMAGE_LAYOUT_UNDEFINED, kGen, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, kCS,
@@ -1183,6 +1256,10 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
     if (net) {                          /* the network's activations (and colour image), used up */
         d.retireNet(d.nets[net - 1]);
     }
+    if (part) {                         /* its image is the entry's now; its level-0 view goes */
+        d.retire(Retired{ d.parts[part - 1].level0, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE });
+        d.parts[part - 1] = Impl::Part{};
+    }
     EntryImage &e = d.entries[job.entry];
     e.image = m.image;
     e.view = m.view;
@@ -1196,10 +1273,95 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
     {
         const std::uint32_t slot = (std::uint32_t)(d.frame % kRing);
         d.slotJobs[slot]++;
-        d.slotPx[slot] += (std::uint64_t)p.w * p.h;
+        d.slotPx[slot] += part ? 0 : (std::uint64_t)p.w * p.h;   /* (a part's counted by its bands) */
         d.slotAlgos[slot] |= 1u << ((unsigned)p.algo & 7u);
     }
     return true;
+}
+
+std::uint32_t Backend::partOpen(const Job &job, const Source &src)
+{
+    Impl &d = *d_;
+    const Plan &p = job.plan;
+    if (!caps_.esrBands || bc_kind(p.fmt) || !banded_filter((unsigned)filter_of(p.algo)) || !src.view || !src.w ||
+        !src.h || !canMake(job, src.format)) {
+        return 0;
+    }
+    std::uint32_t id = 0;
+    while (id < d.parts.size() && d.parts[id].live) {
+        id++;
+    }
+    if (id == d.parts.size()) {
+        d.parts.emplace_back();
+    }
+    Impl::Part q;
+    const VkFormat fmt = vk_format(p.fmt);
+    const VkImageUsageFlags out = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!d.image(fmt, p.w, p.h, p.levels, out, &q.image, &q.mem, &q.view)) {
+        return 0;
+    }
+    if (!(q.level0 = d.view(q.image, fmt, 0, 1))) {
+        d.destroy(Retired{ q.view, q.image, VK_NULL_HANDLE, q.mem, VK_NULL_HANDLE });
+        return 0;
+    }
+    q.live = true;
+    q.plan = p;
+    q.srcW = src.w;
+    q.srcH = src.h;
+    q.wrap = job.wrap & 3u;
+    d.parts[id] = q;
+    return id + 1;
+}
+
+std::uint32_t Backend::partWork(VkCommandBuffer cb, std::uint32_t part, const Source &src, std::uint64_t texels)
+{
+    Impl &d = *d_;
+    if (!part || part > d.parts.size() || !d.parts[part - 1].live) {
+        return kPartFailed;
+    }
+    Impl::Part &q = d.parts[part - 1];
+    const Plan &p = q.plan;
+    const std::uint32_t L = kShaderLocalSize, rowsAll = (p.h + L - 1) / L;
+    if (q.row >= rowsAll) {
+        return 0;
+    }
+    if (!cb || !src.view || src.w != q.srcW || src.h != q.srcH) {
+        return kPartFailed;
+    }
+    const ShaderId filt = filter_of(p.algo);
+    const VkDescriptorSet s = d.set(filt);  /* (this recording's: a pool may go) */
+    if (!s) {
+        return rowsAll - q.row;
+    }
+    d.write(s, filt, src.view, src.layout, q.level0, VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0);
+    const std::uint64_t perRow = (std::uint64_t)p.w * L, fit = texels / perRow;
+    const std::uint32_t rows = (std::uint32_t)(fit < 1 ? 1 : fit < rowsAll - q.row ? fit : rowsAll - q.row);
+    d.beginWork(cb);
+    if (q.row == 0) {
+        d.barrier(cb, q.image, kAll, VK_IMAGE_LAYOUT_UNDEFINED, kGen, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, kCS,
+                  VK_ACCESS_SHADER_WRITE_BIT);
+    } else {                            /* after the earlier frames' bands (other rows, the same image) */
+        d.barrier(cb, q.image, levels_of(0, 1), kGen, kGen, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS,
+                  VK_ACCESS_SHADER_WRITE_BIT);
+    }
+    const ShaderPush sp{ src.w, src.h, p.factor, q.wrap, p.w, p.h, 0, d.con };
+    d.dispatchRows(cb, filt, s, sp, q.row, rows);
+    const std::uint32_t end = q.row + rows;
+    const std::uint64_t px = (std::uint64_t)p.w * ((std::uint64_t)end * L < p.h ? end * L - q.row * L : p.h - q.row * L);
+    q.row = end;
+    const std::uint32_t slot = (std::uint32_t)(d.frame % kRing);
+    d.slotPx[slot] += px;               /* (the filter's cost learnt from its bands too) */
+    d.slotAlgos[slot] |= 1u << ((unsigned)p.algo & 7u);
+    return rowsAll - q.row;
+}
+
+void Backend::partCancel(std::uint32_t part)
+{
+    Impl &d = *d_;
+    if (part && part <= d.parts.size() && d.parts[part - 1].live) {
+        d.retirePart(d.parts[part - 1]);
+    }
 }
 
 std::uint32_t Backend::netBegin(VkCommandBuffer cb, const Source &src, unsigned wrap)
@@ -1469,7 +1631,7 @@ void BackendExecutor::evicted(std::uint32_t entry)
 bool BackendExecutor::make(const Job &job)
 {
     Source src;
-    if (!h_.source || !h_.source(h_.user, job.id, &src) || !b_.make(cb_, job, src, job.net)) {
+    if (!h_.source || !h_.source(h_.user, job.id, &src) || !b_.make(cb_, job, src, job.net, job.part)) {
         return false;
     }
     if (h_.made) {
@@ -1516,6 +1678,34 @@ std::uint32_t BackendExecutor::netWork(const Job &job, std::uint32_t layers, std
     Source src;
     const bool have = job.id != kNoObject && h_.source && h_.source(h_.user, job.id, &src);
     return b_.netWork(cb_, job.net, texels, have ? &src : nullptr);
+}
+
+bool BackendExecutor::partBands()
+{
+    return b_.caps().esrBands;
+}
+
+std::uint32_t BackendExecutor::partOpen(const Job &job)
+{
+    Source src;
+    if (!h_.source || !h_.source(h_.user, job.id, &src)) {
+        return 0;
+    }
+    return b_.partOpen(job, src);
+}
+
+std::uint32_t BackendExecutor::partWork(const Job &job, std::uint64_t texels)
+{
+    Source src;
+    if (job.id == kNoObject || !h_.source || !h_.source(h_.user, job.id, &src)) {
+        return kPartFailed;
+    }
+    return b_.partWork(cb_, job.part, src, texels);
+}
+
+void BackendExecutor::partCancel(std::uint32_t part)
+{
+    b_.partCancel(part);
 }
 
 bool BackendExecutor::netBands()

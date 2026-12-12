@@ -85,6 +85,26 @@ struct Rec final : rte::Executor {
         return netLeft[net];
     }
     void netCancel(uint32_t) override { cancelled++; }
+    /* parts: level 0 in bands of 8 rows, about `texels` a frame */
+    bool parts = false;
+    uint32_t partNext = 100, partRows[256] = {}, partW[256] = {}, partWorks = 0, partCancels = 0, partFrom = 0;
+    bool partBands() override { return parts; }
+    uint32_t partOpen(const rte::Job &j) override
+    {
+        partRows[partNext] = (j.plan.h + 7) / 8;
+        partW[partNext] = j.plan.w;
+        return partNext++;
+    }
+    uint32_t partWork(const rte::Job &j, uint64_t texels) override
+    {
+        partWorks++;
+        partFrom = j.id;
+        uint64_t rows = texels / (8ull * partW[j.part]);
+        rows = rows ? rows : 1;
+        partRows[j.part] -= rows < partRows[j.part] ? static_cast<uint32_t>(rows) : partRows[j.part];
+        return partRows[j.part];
+    }
+    void partCancel(uint32_t) override { partCancels++; }
     bool canMake() override { return slots; }
     void evicted(uint32_t e) override { evictedEntries.push_back(e); }
     bool make(const rte::Job &j) override
@@ -467,6 +487,58 @@ static void test_spread_esr_object_gone()
     RT_EQ(x.cancelled, 0);
 }
 
+/* Spread: a first image over the frame's budget made in bands (level 0, then make with it); the
+ * game's texture shown till then; one at a time, waiting for an object of its texels */
+static void test_spread_parts()
+{
+    rte::Config c = spreadCfg(rte::Algo::Esr);
+    c.factor = 4;
+    rte::TextureScheduler s(c, 8);
+    Rec x;
+    x.parts = true;
+    const auto madeOf = [&x](uint32_t id) {
+        int n = 0;
+        for (const rte::Job &j : x.made) {
+            n += j.id == id && (int)j.plan.algo == (int)rte::Algo::EdgeLanczos2;
+        }
+        return n;
+    };
+    s.defined(0, 0xC1, tex(512, 512));          /* 2048 x 2048 at 4 ns: 16.8 ms, over 2 */
+    s.defined(1, 0xC2, tex(512, 256));          /* the same: the next one, after */
+    s.defined(2, 0xC3, tex(32, 32));            /* small: whole, as before */
+    frames(s, x, 60, { 0, 1, 2 });
+    RT_EQ(s.stats().partBegun, 1);
+    RT_EQ(x.made.size(), 1);
+    RT_EQ(x.made[0].id, 2);
+    RT_EQ(x.made[0].part, 0);
+    RT_EQ(s.touched(0, 0), -1);                 /* the game's texture till it is made */
+    /* 2 ms / 4 ns = 500000 texels a frame: 30 rows of 8 x 2048, 256 rows in 9 frames */
+    frames(s, x, 8, { 0, 1 });
+    RT_EQ(x.partWorks, 8);
+    RT_EQ(madeOf(0), 0);
+    RT_EQ(s.touched(0, 0), -1);
+    frames(s, x, 1, { 0, 1 });
+    RT_EQ(madeOf(0), 1);
+    RT_EQ(x.made.back().part, 100);
+    RT_CHECK(s.touched(0, 0) >= 0);
+    frames(s, x, 1, { 1 });
+    RT_EQ(s.stats().partBegun, 2);              /* the next one begun */
+    s.released(1);                              /* its object goes: it waits */
+    const uint32_t works = x.partWorks;
+    frames(s, x, 50, {});
+    RT_EQ(x.partWorks, works);
+    RT_EQ(x.partCancels, 0);
+    s.defined(4, 0xC2, tex(512, 256));          /* back (another object): it goes on from that one */
+    frames(s, x, 1, { 4 });
+    RT_EQ(x.partWorks, works + 1);
+    RT_EQ(x.partFrom, 4);
+    s.released(4);
+    frames(s, x, (unsigned)rte::kNetWaitFrames + 2, {});
+    RT_EQ(x.partCancels, 1);                    /* not drawn for kNetWaitFrames: let go */
+    RT_EQ(s.stats().partCancelled, 1);
+    RT_EQ(madeOf(1) + madeOf(4), 0);
+}
+
 int main()
 {
     test_stable_then_made();
@@ -479,5 +551,6 @@ int main()
     test_spread_budget();
     test_spread_esr();
     test_spread_esr_object_gone();
+    test_spread_parts();
     RT_DONE();
 }

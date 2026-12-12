@@ -173,7 +173,17 @@ public:
     /* Record job's image into cb (see the top): false, nothing recorded, when it cannot be made.
      * net: an Esr network netStep has finished for this source and wrap (0: the whole network in
      * this recording); used up once made */
-    bool make(VkCommandBuffer cb, const Job &job, const Source &src, std::uint32_t net = 0);
+    bool make(VkCommandBuffer cb, const Job &job, const Source &src, std::uint32_t net = 0, std::uint32_t part = 0);
+    /* A large image's level 0 in row bands over frames (Caps::esrBands: vkCmdDispatchBase; RGBA8
+     * images of the one-pass filters: EdgeLanczos2, Lanczos3, Easu, Xbrz): partOpen makes the
+     * image (0: not one of those, or no memory) and records nothing; partWork records about
+     * `texels` more of level 0 from src (the source partOpen had), at least one band of 8 rows,
+     * and returns the rows of workgroups left (0: ready for make(job, src, 0, part), which then
+     * records the other levels and takes the image as the entry's; kPartFailed: another source);
+     * partCancel lets it go. */
+    std::uint32_t partOpen(const Job &job, const Source &src);
+    std::uint32_t partWork(VkCommandBuffer cb, std::uint32_t part, const Source &src, std::uint64_t texels);
+    void partCancel(std::uint32_t part);
     /* Esr in steps, for an application that spreads its work over frames: netBegin records the
      * network's first layer from src (0: Caps::esr false, the source over kEsrMaxTexels, or no
      * memory) and keeps its activations (256 bytes a source texel) until make or netCancel;
@@ -252,6 +262,10 @@ public:
     std::uint32_t netWork(const Job &job, std::uint32_t layers, std::uint64_t texels) override;
     bool netBands() override;
     void netCancel(std::uint32_t net) override;
+    bool partBands() override;
+    std::uint32_t partOpen(const Job &job) override;
+    std::uint32_t partWork(const Job &job, std::uint64_t texels) override;
+    void partCancel(std::uint32_t part) override;
 
 private:
     Backend &b_;
