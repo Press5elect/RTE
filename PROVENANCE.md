@@ -4,8 +4,8 @@ RTE (Runtime Texture Enhancement) is developed by Press5elect.
 
 Repository: https://github.com/Press5elect/RTE
 
-This record is current to step 5 of the roadmap in `docs/phase0-audit.md` (FSRCNN); RTE has had
-no release of its own.
+This record covers RTE as it is in this repository. RTE has had no release of its own; it is
+compiled into the applications that use it at a pinned revision.
 
 ## RTE's own work
 
@@ -34,6 +34,14 @@ The following parts are RTE's own implementation work, written by Press5elect fo
   a texture's premultiplied luma; the flat-field level correction; the merge into the
   edge-directed filter's colour and alpha; 6x as x2 then x3. The models' weights are not RTE's
   (below).
+- **Real-ESRGAN for textures** (`shaders/esr.comp`, `shaders/esr_merge.comp`,
+  `src/reference_esr.cpp`, `tools/make-esr-weights.py`, `tools/make-esr-vectors.py`): the compact
+  network one layer a dispatch with each tile in shared memory, padded as the texture samples, in
+  row bands over frames; the merge into the edge-directed filter's alpha. The weights are not RTE's
+  (below).
+- **Spreading over frames** (`rte/scheduler.h`, `src/scheduler.cpp`, `src/vk_backend.cpp`): a fast
+  image first and the trained network's later in its place, within a GPU-time budget learnt from
+  the GPU's timestamps; large images in row bands.
 - **The Vulkan backend on borrowed handles** (`rte/vk.h`, `rte/rte_vk.h`, `src/vk_backend.cpp`,
   `src/rte_vk_c.cpp`): the capability log, the pipelines, recording into the emulator's command
   buffer, temporaries handed to the emulator's retire callback, built with `VK_NO_PROTOTYPES`.
