@@ -34,8 +34,27 @@ const float kSteepDirectionThreshold = 2.2;
 
 uvec4 K[25];                    /* the 5 x 5 neighbourhood, K[(y + 2) * 5 + x + 2]: r, g, b, a */
 
+/* The tile texel sp lies in (p.wrap bits 8..11 and 12..15: log2 of a tile's width and height, 0:
+ * the image is one picture on that axis): xBRZ takes each tile as a picture of its own, its edge
+ * texels repeated, so a sheet of tiles does not blend one into its neighbour in the sheet. */
+ivec2 tileLo = ivec2(-0x40000000), tileHi = ivec2(0x40000000);
+
+void tile_of(ivec2 sp)
+{
+    uint tx = (p.wrap >> 8) & 15u, ty = (p.wrap >> 12) & 15u;
+    if (tx != 0u) {
+        tileLo.x = (sp.x >> tx) << tx;
+        tileHi.x = tileLo.x + (1 << tx) - 1;
+    }
+    if (ty != 0u) {
+        tileLo.y = (sp.y >> ty) << ty;
+        tileHi.y = tileLo.y + (1 << ty) - 1;
+    }
+}
+
 uvec4 texel(ivec2 q)
 {
+    q = clamp(q, tileLo, tileHi);
     return uvec4(round(clamp(texelFetch(uSrc, rte_addr(q), 0), 0.0, 1.0) * 255.0));
 }
 
@@ -137,6 +156,7 @@ void main()
         return;
     }
     ivec2 sp = op / f, cell = op - sp * f;
+    tile_of(sp);
     for (int y = -2; y <= 2; y++) {
         for (int x = -2; x <= 2; x++) {
             K[(y + 2) * 5 + x + 2] = texel(sp + ivec2(x, y));

@@ -887,7 +887,8 @@ bool Backend::make(VkCommandBuffer cb, const Job &job, const Source &src, std::u
     for (std::uint32_t l = 0; ok && l < passes; l++) {
         const std::uint32_t lw = side(p.w, l), lh = side(p.h, l);
         FilterStep &st = steps[l];
-        st.push = ShaderPush{ src.w, src.h, p.factor >> l, job.wrap & 3u, lw, lh, 0, d.con };
+        st.push = ShaderPush{ src.w, src.h, p.factor >> l, job.wrap & (p.algo == Algo::Xbrz ? 0xFF03u : 3u), lw, lh, 0,
+                              d.con };
         if (kind) {
             VkDeviceMemory mm;
             ok = d.image(VK_FORMAT_R8G8B8A8_UNORM, lw, lh, 1, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,

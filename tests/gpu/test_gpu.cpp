@@ -797,6 +797,41 @@ int main(int argc, char **argv)
                (unsigned long long)art, (unsigned long long)artDiffer);
         RT_EQ(artDiffer, 0);
         RT_CHECK(differ * 10000 < texels);
+
+        /* a sheet of tiles: each as xBRZ makes it on its own, whatever lies beside it */
+        uint64_t sheet = 0, sheetDiffer = 0, whole = 0;
+        static const unsigned tiles[][2] = { { 4, 4 }, { 3, 3 }, { 4, 3 }, { 0, 4 }, { 4, 0 } };
+        const uint32_t w = 64, h = 32;
+        const std::vector<uint8_t> s = pixel_art(w, h, 2);
+        for (const auto &t : tiles) {
+            for (unsigned f = 2; f <= 6; f += 2) {
+                const uint32_t tw = t[0] ? 1u << t[0] : w, th = t[1] ? 1u << t[1] : h;
+                const std::vector<uint8_t> gpu =
+                    run_filter(rte::ShaderId::Xbrz, s, w, h, f, t[0] << 8 | t[1] << 12, -1.0f);
+                const std::vector<uint8_t> plain = run_filter(rte::ShaderId::Xbrz, s, w, h, f, 0, -1.0f);
+                for (uint32_t ty = 0; ty < h; ty += th) {
+                    for (uint32_t tx = 0; tx < w; tx += tw) {
+                        std::vector<uint8_t> one((size_t)tw * th * 4), ref((size_t)tw * f * th * f * 4);
+                        for (uint32_t y = 0; y < th; y++) {
+                            std::memcpy(&one[(size_t)y * tw * 4], &s[((size_t)(ty + y) * w + tx) * 4], tw * 4);
+                        }
+                        xbrz_ref(one.data(), tw, th, f, 0, ref.data());
+                        for (uint32_t y = 0; y < th * f; y++) {
+                            for (uint32_t x = 0; x < tw * f; x++) {
+                                const size_t at = ((size_t)(ty * f + y) * w * f + tx * f + x) * 4;
+                                sheet++;
+                                sheetDiffer += std::memcmp(&gpu[at], &ref[((size_t)y * tw * f + x) * 4], 4) != 0;
+                                whole += std::memcmp(&plain[at], &ref[((size_t)y * tw * f + x) * 4], 4) != 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        printf("test_gpu: xbrz tiles     %8llu texels, %llu differ (as one picture: %llu)\n", (unsigned long long)sheet,
+               (unsigned long long)sheetDiffer, (unsigned long long)whole);
+        RT_EQ(sheetDiffer, 0);
+        RT_CHECK(whole > 0);
     }
 
     /* the block encoder: bit for bit */

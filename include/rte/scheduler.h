@@ -45,7 +45,8 @@ struct Job {
     Key key = 0;
     Plan plan;
     std::uint32_t entry = 0;    /* the cache entry it goes in (the adapter's image array index) */
-    std::uint32_t wrap = 0;     /* bits 0, 1: the filter wraps on x, y (no sampler clamped it) */
+    std::uint32_t wrap = 0;     /* bits 0, 1: the filter wraps on x, y (no sampler clamped it);
+                                   xbrz: bits 8..15 a sheet's tile (rte_c.h RteJob) */
 };
 
 /* The adapter's GPU side, called from frameEnd */

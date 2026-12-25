@@ -39,7 +39,8 @@ typedef struct RtePlan {
 } RtePlan;
 
 typedef struct RteJob {
-    uint32_t id, entry, wrap;
+    uint32_t id, entry, wrap;   /* wrap: bits 0, 1; xbrz: bits 8..11, 12..15 log2 of a sheet's tile's
+                                   width and height (0: one picture on that axis) */
     uint64_t key;
     RtePlan plan;
 } RteJob;

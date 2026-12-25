@@ -17,7 +17,8 @@
 layout(push_constant) uniform RtePush {
     uint srcW, srcH;    /* the source's level 0 */
     uint f;             /* this pass's factor: the output is f times the source */
-    uint wrap;          /* bit 0: wrap on x, bit 1: on y (else the edge texel repeats) */
+    uint wrap;          /* bit 0: wrap on x, bit 1: on y (else the edge texel repeats);
+                           xbrz.comp: bits 8..15 a tile's size */
     uint dstW, dstH;    /* the output's size */
     uint mode;          /* the block encoder: its kind (1..3: BC1..BC3) */
     float con;          /* RCAS: exp2(-stops) */
