@@ -135,6 +135,11 @@ void rte_vk_log_caps(const RteVk *v)
     v->b->logCaps();
 }
 
+void rte_vk_prepare(uint32_t algo)
+{
+    rte::vk::Backend::prepare(static_cast<rte::Algo>(algo));
+}
+
 
 bool rte_vk_make(RteVk *v, VkCommandBuffer cb, const RteJob *j, const RteVkSource *s)
 {

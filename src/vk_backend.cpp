@@ -834,6 +834,13 @@ Backend::~Backend()
     }
 }
 
+void Backend::prepare(Algo algo)
+{
+    if (algo == Algo::Esr) {
+        esr_words();
+    }
+}
+
 void Backend::logCaps() const
 {
     const Caps &c = caps_;

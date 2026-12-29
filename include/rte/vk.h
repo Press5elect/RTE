@@ -167,6 +167,10 @@ public:
 
     const Caps &caps() const { return caps_; }
     void logCaps() const;
+    /* What the filter needs from the CPU before its first image, done now and not in the frame that
+     * makes it: Esr's weights unpacked (2.4 MB; about 24 ms on a PC). Optional, once, while the
+     * application loads; nothing is recorded. The other filters need nothing */
+    static void prepare(Algo algo);
 
     /* Whether job could be made from a source of that format (its plan's format and filter) */
     bool canMake(const Job &job, VkFormat sourceFormat) const;

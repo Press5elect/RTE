@@ -64,6 +64,9 @@ RteVk *rte_vk_create(const RteVkHost *h, uint32_t entries, float sharpness_stops
 void rte_vk_destroy(RteVk *v);
 /* The capabilities, one line each through RteVkHost::log (for the boot log) */
 void rte_vk_log_caps(const RteVk *v);
+/* Optional, while the application loads: what the filter (RTE_ALGO_*) needs from the CPU before its
+ * first image, so that no frame waits for it (rte/vk.h Backend::prepare) */
+void rte_vk_prepare(uint32_t algo);
 
 /* Record job's image into cb (outside any render pass): false, nothing recorded, when it cannot */
 bool rte_vk_make(RteVk *v, VkCommandBuffer cb, const RteJob *job, const RteVkSource *src);

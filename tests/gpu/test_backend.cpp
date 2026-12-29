@@ -727,6 +727,7 @@ void scenario(rte::Algo algo, unsigned factor, bool f16 = false, bool spread = f
     if (h.log) {
         be->logCaps();
     }
+    rte::vk::Backend::prepare(c.algo);
     Hooks hk{ &tex };
     for (uint32_t i = 0; i < tex.size(); i++) {
         rte::TextureDesc d;
