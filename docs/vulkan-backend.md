@@ -71,6 +71,27 @@ too (below): OGBox's test build IO ran it on the console spread so (13 to 25 ns 
 texel), and it is OGBox's default since. Crux2 uses the scheduler's own spreading for its FSRCNN and
 Real-ESRGAN choices, and both have run on a console there.
 
+### What it costs the CPU
+
+Measured in December 2026 on a PC with lavapipe, in an emulator's adapter that uses `rte::vk`, as the
+rendering thread's own CPU time in four games:
+
+| What | Time |
+| --- | --- |
+| A frame that makes no image: the scheduler, `finishFrame` and the adapter's own look at the frame's polygons | 0.05 to 0.25 ms |
+| Hashing uploads (XXH3), in the frame that loads the most | up to 2 ms |
+| `Backend::create`: every pipeline | about 0.24 s, once |
+| Unpacking Real-ESRGAN's weights | about 24 ms, once |
+
+- **The weights.** They were unpacked by the first `make` or `netBegin` with `Esr`, in the middle of
+  play: that frame took 22 to 30 ms. `Backend::prepare(Algo::Esr)` (`rte_vk_prepare`) does it while the
+  application loads, and the same frame then took 6.5 to 7.5 ms.
+- **The first image** takes about 6 ms more on lavapipe (seen with the edge filter), all of it in the driver's image
+  view and descriptor calls. It has not been measured on a console.
+- **The pipelines.** Pass `Host::pipelineCache` and save it. Lavapipe gained little from it (0.24 s to
+  0.22 s in the same process); RADV has not been measured. Create the backend while loading, not when
+  the first texture is due.
+
 ## Spreading the networks over frames (`Config::spread`)
 
 `TextureScheduler` can do this itself, as OGBox's core does with its own cache: with

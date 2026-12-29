@@ -87,12 +87,14 @@ host.instance = instance;
 host.physicalDevice = physicalDevice;
 host.device = device;
 host.queueFamily = queueFamily;     // the family your command buffers are submitted to
+host.pipelineCache = pipelineCache; // optional: yours, so that later starts compile less
 host.retire = retireCallback;       // destroy what it hands you once this frame's fence has passed
 host.log = logCallback;             // optional
 host.user = renderer;
 std::string why;
 auto backend = rte::vk::Backend::create(host, cfg.entries, cfg.sharpnessStops, &why);
 backend->logCaps();                 // what the device offers, into your log
+rte::vk::Backend::prepare(cfg.algo); // optional: Real-ESRGAN's weights unpacked now, not in a frame
 
 // When a texture's contents are uploaded or change: a content hash as its key.
 scheduler.defined(id, rte::key_nonzero(contentHash), desc);  // desc: size, levels, format
@@ -117,6 +119,8 @@ backend->finishFrame(cmd);
 - **Settings by name:** `rte::config_set(cfg, "algo", "esr")`, for a settings file or an
   environment variable.
 - **Trained networks over several frames:** `cfg.spread = true`.
+- **Textures that need care:** atlases read in tiles, and textures whose alpha nothing uses; see
+  [`docs/filters.md`](docs/filters.md#what-an-adapter-should-look-out-for).
 - **Adapters written in C:** `rte/rte_c.h` and `rte/rte_vk.h` offer the same.
 - **The full contract:** the comments at the top of `include/rte/scheduler.h` and
   `include/rte/vk.h` say what each call records and when it is safe.
@@ -181,8 +185,8 @@ Building creates no files outside `build/`.
 
 | Document | What it covers |
 | --- | --- |
-| [`docs/filters.md`](docs/filters.md) | Factors and mip levels; every shader; FSR 1 for textures; FSRCNN, Real-ESRGAN and xBRZ in detail, with their accuracy against the references |
-| [`docs/vulkan-backend.md`](docs/vulkan-backend.md) | What RTE borrows and records; spreading the networks over frames; learnt costs; console measurements |
+| [`docs/filters.md`](docs/filters.md) | Factors and mip levels; every shader; FSR 1 for textures; FSRCNN, Real-ESRGAN and xBRZ in detail, with their accuracy against the references; how close each comes to real textures; what an adapter should look out for |
+| [`docs/vulkan-backend.md`](docs/vulkan-backend.md) | What RTE borrows and records; spreading the networks over frames; learnt costs; console and CPU measurements |
 | [`docs/phase0-audit.md`](docs/phase0-audit.md) | The design, and the audit of two emulators it started from |
 | [`PROVENANCE.md`](PROVENANCE.md) | Where every part came from |
 

@@ -154,6 +154,59 @@ with every layer in bands no single frame was large enough to learn from (the la
 unlearnt, at the 25 ns guess, for a whole run). The backend test learns both from sums of small
 frames.
 
+## How close each filter comes to real textures
+
+Measured in December 2026 with the CPU references: 70 textures from seven Dreamcast games (128 x 128
+to 256 x 256, up to 10 a game), each made smaller by averaging, upscaled back and compared with the
+original as colour times alpha. Sharpness is the sum of the luma's steps between neighbours against
+the original's (1 is as sharp); edge error is how far those steps are from the original's (lower is
+better).
+
+At 4x:
+
+| Filter | PSNR | SSIM | Sharpness | Edge error |
+| --- | --- | --- | --- | --- |
+| Bilinear | 23.11 | 0.6413 | 0.33 | 0.887 |
+| Bicubic | 23.49 | 0.6712 | 0.37 | 0.864 |
+| xBRZ | 23.20 | 0.6671 | 0.38 | 0.895 |
+| Lanczos-3 | **23.56** | 0.6750 | 0.40 | 0.859 |
+| Edge-Keeping | 23.53 | **0.6794** | 0.39 | 0.854 |
+| FSR 1 (EASU) | 23.49 | 0.6690 | 0.38 | 0.858 |
+| FSR 1 + Sharpening | 23.49 | 0.6732 | 0.43 | 0.846 |
+| FSRCNN | 23.49 | 0.6543 | 0.37 | 0.868 |
+| Real-ESRGAN | 22.90 | 0.6667 | **0.51** | **0.804** |
+
+At 2x, PSNR and SSIM: FSRCNN 27.51 and 0.8656, Edge-Keeping 27.20 and 0.8632, FSR 1 + Sharpening 27.11
+and 0.8626, xBRZ 26.74 and 0.8514, bilinear 26.24 and 0.8222, Real-ESRGAN 26.10 and 0.8247.
+
+Edge-Keeping is the closest at 4x by SSIM, and FSRCNN at 2x. Real-ESRGAN is the sharpest with the best
+edges, and further from the original texel by texel, because it redraws detail. By eye it was the only
+one that visibly did; FSRCNN looked like Edge-Keeping, and xBRZ left rings and stairs on photographic
+textures. The textures are the games' and are not in this repository.
+
+## What an adapter should look out for
+
+Found in December 2026 in an emulator's adapter, on a PC. RTE sees one texture at a time and cannot know these; the adapter can.
+
+- **Atlases read in tiles.** Games put 2D pictures together from tiles that are not neighbours in the
+  texture as they are on the screen. Every filter mixes the texels on both sides of a tile's edge,
+  which shows as thin bright or dark lines between tiles, most of all with point sampling. What
+  worked: along each edge where the next texel is not the next one on the screen, copy the image's row
+  or column at the centre of the tile's last texel over the half texel between there and the edge, in
+  each level above the game's own.
+- **Those tiles and Real-ESRGAN.** It looks much further than half a texel, so joined tiles no longer
+  match in colour. What worked: return 0 from `Executor::netBegin` for such a texture, and false from
+  `make` with a network for one found late. The scheduler then keeps the edge filter's image (and
+  counts it in `Stats::upFailed`). Faint steps between tiles can still be seen up close.
+- **Alpha that nothing uses.** The filters work on colour times alpha and divide by alpha at the end;
+  where alpha is almost 0 that leaves the colour a few bits. Blended by source alpha it is not seen,
+  but in a sprite that is added to the picture (`ONE`, `ONE`) it showed as brightly coloured specks.
+  What worked: where no draw uses a texture's alpha (not in blending, not in an alpha test, not in the
+  shader), give `Source::view` a view with alpha swizzled to `ONE`, and fold that choice into the key.
+  If a later draw does use the alpha, define the texture again with the other key.
+- **Point-sampled textures** are worth enhancing too: pre-rendered backgrounds are often drawn that way,
+  and gained the most of all.
+
 ## xBRZ
 
 `Algo::Xbrz` (`xbrz` by name) is Zenju's xBRZ 1.8 (GPL-3.0, `tests/xbrz/`), the scaler made for
